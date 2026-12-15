@@ -99,7 +99,7 @@ class LibraryActionsDeviceTest {
             click("队列")
             click("队列为空 · 去曲库选歌")
             click("来源")
-            click("空目录")
+            click("空目录，本地目录 · 0 首")
             await("An empty source should lead to the full library") { playButton.text=="全部音乐" }
             onMain { playButton.performClick() }
             await("Restoring all songs should enable playback") { playButton.text=="播放" }
@@ -142,7 +142,7 @@ class LibraryActionsDeviceTest {
             onMain { c.pause() }
             click("来源"); click("移除目录：排序测试目录"); click("取消")
             assertNotNull(app.database.sources().find { it.id == source.id })
-            click("来源"); click("移除目录：排序测试目录"); click("移除")
+            click("移除目录：排序测试目录"); click("移除")
             await("Removed source must leave library and queue") { app.library.state.value.sources.none { it.id == source.id } && c.mediaItemCount == 0 }
             assertEquals(listOf(retained),app.database.tracks(other.id))
             assertTrue("Original audio must remain on disk",file.exists())

@@ -61,12 +61,12 @@ object Design {
             isAppearanceLightNavigationBars = light && Build.VERSION.SDK_INT >= 26
         }
     }
-    fun styleDialog(dialog: AlertDialog, context: Context, destructive: Boolean = false) {
+    fun styleDialog(dialog: AlertDialog, context: Context, destructive: Boolean = false, panelWidthDp: Int = 640) {
         dialog.window?.apply {
             setBackgroundDrawable(surface(panel, context.dp(28).toFloat()))
             setWindowAnimations(0)
             applySystemBars(this)
-            setLayout(minOf(context.dp(640),context.resources.displayMetrics.widthPixels-context.dp(32)),android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLayout(minOf(context.dp(panelWidthDp),context.resources.displayMetrics.widthPixels-context.dp(32)),android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.findViewById<TextView>(android.R.id.message)?.apply {
             textSize = 20f; setTextColor(Design.text); setLineSpacing(context.dp(5).toFloat(),1f)
@@ -78,7 +78,7 @@ object Design {
                 setTextColor(if(destructive && which == AlertDialog.BUTTON_POSITIVE) danger else if(which == AlertDialog.BUTTON_NEGATIVE) Design.text else accent)
             }
         }
-        BottomClearance.fitDialog(dialog, context)
+        BottomClearance.fitDialog(dialog, context, panelWidthDp)
     }
     fun label(context: Context, value: String, size: Float = 22f, color: Int = text, bold: Boolean = false) = TextView(context).apply {
         text = value; textSize = size; setTextColor(color)

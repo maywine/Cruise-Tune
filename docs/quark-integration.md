@@ -12,7 +12,7 @@
 
 复制 `android-app/config/quark_cli_client.example.json` 到 `android-app/app/src/main/assets/quark_cli_client.json`，填写适用于该使用场景的 `clientId` 和 `signKey`。真实文件不纳入 Git，仓库不会代替构建者取得客户端配置。
 
-缺少或留空配置时，应用仍可构建；直接授权会提示安装包未配置。不要把用户授权码、访问令牌、刷新令牌或 Cookie 填进该客户端配置。
+缺少或留空配置时，账号管理页会禁用 Token 授权入口并说明原因。网页扫码仍可用。不要把用户授权码、访问令牌、刷新令牌或 Cookie 填进该客户端配置。
 
 客户端签名参数进入 APK 后可被提取，不能视为设备端不可读取的秘密。部署需要后端保管的长期应用密钥时，应采用独立获准的服务端方案，不能将本实验协议适配视为同一资质。
 

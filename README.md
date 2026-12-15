@@ -45,7 +45,7 @@ cp android-app/config/quark_cli_client.example.json \
   android-app/app/src/main/assets/quark_cli_client.json
 ```
 
-在复制后的本地文件填写 `clientId` 与 `signKey`，然后构建。该文件已被 Git 忽略；不要改为跟踪文件，也不要将实际值写进文档。缺少或留空配置时仍可构建并使用本地音乐，直接扫码授权会提示此安装包尚未配置。
+在复制后的本地文件填写 `clientId` 与 `signKey`，然后构建。该文件已被 Git 忽略；不要改为跟踪文件，也不要将实际值写进文档。缺少或留空配置时仍可使用本地音乐和网页扫码。Token 授权入口的可用条件见[夸克接入](docs/quark-integration.md#token-路线的本地客户端配置)。
 
 客户端配置会进入自行构建的 APK，不能把随包配置视为不可提取的秘密；用户登录后产生的凭证由 Android Keystore 加密保存。协议参考与当前接入边界见 [夸克接入说明](docs/quark-integration.md)。
 

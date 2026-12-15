@@ -45,11 +45,13 @@ class LibraryDatabase(context: Context) : SQLiteOpenHelper(context, "cruise-libr
             it.kind == access.kind && it.accountId == access.accountId && rootKey(it) == rootKey(access)
         }
     }
+    fun sourcePaths(): Map<String,String> =
+        readableDatabase.rawQuery("SELECT source_id,path FROM source_paths",null).use { cursor ->
+            buildMap { while(cursor.moveToNext())put(cursor.getString(0),cursor.getString(1)) }
+        }
     fun matchingSourcePaths(access: MusicSource, path: String): List<MusicSource> {
         if (path.isBlank() || access.kind == SourceKind.LOCAL) return emptyList()
-        val paths = readableDatabase.rawQuery("SELECT source_id,path FROM source_paths", null).use { c ->
-            buildMap { while(c.moveToNext()) put(c.getString(0), c.getString(1)) }
-        }
+        val paths = sourcePaths()
         // These are candidates for explicit user confirmation, never evidence of account identity.
         return sources().filter { it.kind != SourceKind.LOCAL && it.kind != access.kind &&
             (paths[it.id] == path || it.title == access.title) }

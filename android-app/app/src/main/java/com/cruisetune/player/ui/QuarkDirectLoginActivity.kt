@@ -29,6 +29,7 @@ class QuarkDirectLoginActivity : CruiseActivity() {
     private val app get() = application as CruiseApplication
     private lateinit var status: TextView
     private lateinit var qr: ImageView
+    private lateinit var actions: List<TouchButton>
     private lateinit var web: WebView
     private var challenge: DirectQuarkAuth.Challenge? = null
     private var job: Job? = null
@@ -41,9 +42,10 @@ class QuarkDirectLoginActivity : CruiseActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Design.background); setPadding(dp(20),dp(16),dp(20),dp(16)) }
         BottomClearance.applyTo(root)
-        root.addView(Design.label(this,"连接夸克网盘",28f,trueColor(),true))
-        root.addView(Design.label(this,"用手机夸克网盘扫码并确认授权",20f,Design.secondary).apply { gravity=Gravity.CENTER })
-        val frame=FrameLayout(this)
+        val layout=QrLoginLayout(this)
+        root.addView(layout,LinearLayout.LayoutParams(-1,-1))
+        status=layout.status
+        qr=layout.qr
         web=WebView(this).apply {
             settings.javaScriptEnabled=true; settings.domStorageEnabled=true
             settings.userAgentString=com.cruisetune.player.data.QuarkApi.USER_AGENT
@@ -57,28 +59,36 @@ class QuarkDirectLoginActivity : CruiseActivity() {
             }
         }
         // The page remains attached and live so its own QR renewal and scan flow can run.
-        frame.addView(web,FrameLayout.LayoutParams(dp(1280),dp(720)))
-        qr=ImageView(this).apply { setBackgroundColor(Color.WHITE); contentDescription="夸克网盘授权二维码"; scaleType=ImageView.ScaleType.FIT_CENTER }
-        val side=minOf(resources.configuration.screenWidthDp-48,BottomClearance.contentHeightDp(this)-230).coerceIn(144,300)
-        frame.addView(qr,FrameLayout.LayoutParams(dp(side),dp(side),Gravity.CENTER))
-        root.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
-        status=Design.label(this,"正在获取二维码…",19f,Design.accent).apply { gravity=Gravity.CENTER; maxLines=2 }
-        root.addView(status,LinearLayout.LayoutParams(-1,dp(56)))
-        val actions=LinearLayout(this)
-        listOf("刷新" to { start() },"授权码" to { pasteCode() },"打开授权页" to {
-            challenge?.let { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(it.url))) }; Unit
-        }).forEach { (label,callback) -> actions.addView(TouchButton(this,label).apply { textSize=18f; setOnClickListener { callback() } },LinearLayout.LayoutParams(0,dp(76),1f).apply { marginEnd=dp(6) }) }
-        root.addView(actions); setContentView(root); start()
+        layout.frame.addView(web,0,FrameLayout.LayoutParams(dp(1280),dp(720)))
+        actions=layout.configure("夸克网盘授权二维码","用手机夸克网盘扫码并确认授权",listOf(
+            "刷新" to ::start,
+            "授权码" to ::pasteCode,
+            "打开授权页" to {
+                challenge?.let { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(it.url))) }
+                Unit
+            }
+        ))
+        setContentView(root)
+        start()
     }
-    private fun trueColor() = Design.text
+    private fun updateActions() {
+        actions.forEachIndexed { index,button ->
+            button.isEnabled=!exchanging && (index==0 || challenge!=null) && app.openConnections.directConfigured
+        }
+    }
     private fun allowed(uri:Uri) = uri.scheme=="https" && uri.host=="pan.quark.cn"
     private fun start() {
         if(exchanging) return
         job?.cancel(); val run=++generation; challenge=null; lastPattern=""; qr.setImageDrawable(null)
+        updateActions()
+        if(!app.openConnections.directConfigured) {
+            status.text="本安装包未配置 Token 授权，请返回使用网页扫码登录"
+            return
+        }
         web.stopLoading(); web.loadUrl("about:blank"); status.text="正在获取二维码…"
         job=lifecycleScope.launch {
             try {
-                val created=app.openConnections.direct.create(); challenge=created
+                val created=app.openConnections.direct.create(); challenge=created;updateActions()
                 web.loadUrl(created.url)
                 val until=SystemClock.elapsedRealtime()+300000
                 while(isActive && SystemClock.elapsedRealtime()<until) {
@@ -87,7 +97,7 @@ class QuarkDirectLoginActivity : CruiseActivity() {
                     if(code!=null) { complete(created,code); return@launch }
                     delay(2000)
                 }
-                qr.setImageDrawable(null); status.text="二维码已过期，请刷新"
+                challenge=null;updateActions();qr.setImageDrawable(null); status.text="二维码已过期，请刷新"
             } catch(e:CancellationException) { throw e }
             catch(e:Exception) { qr.setImageDrawable(null); status.text=readableError(e) }
         }
@@ -106,9 +116,9 @@ class QuarkDirectLoginActivity : CruiseActivity() {
     }
     private suspend fun complete(created:DirectQuarkAuth.Challenge,code:String) {
         if(exchanging) return
-        exchanging=true; status.text="已确认，正在保存账号…"; qr.setImageDrawable(null)
+        exchanging=true;updateActions(); status.text="已确认，正在保存账号…"; qr.setImageDrawable(null)
         try { app.openConnections.completeDirect(created,code); setResult(RESULT_OK); finish() }
-        finally { exchanging=false }
+        finally { exchanging=false;updateActions() }
     }
     private fun pasteCode() {
         if(challenge==null || exchanging) return

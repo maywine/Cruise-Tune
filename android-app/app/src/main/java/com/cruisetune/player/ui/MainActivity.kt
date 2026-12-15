@@ -21,6 +21,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.isNotEmpty
 import androidx.core.widget.TextViewCompat
 import android.util.TypedValue
 import androidx.documentfile.provider.DocumentFile
@@ -118,14 +119,17 @@ class MainActivity : CruiseActivity() {
     private var artworkJob: Job? = null
     private val cacheTrack = MutableStateFlow<Track?>(null)
     private var cacheStatus = TrackCacheStatus(null, "")
-    private data class PanelViews(val heading: TextView, val scroll: ScrollView, val content: LinearLayout)
     private val panels = java.util.WeakHashMap<AlertDialog, PanelViews>()
+    private val sourcePanels = mutableListOf<AlertDialog>()
     private var settingsDialog: AlertDialog? = null
     private enum class SettingsPage(val title: String) {
         ROOT("设置"), PLAYBACK("播放设置"), STORAGE("缓存与离线"), CAR("车辆适配"), DISPLAY("显示与动效"), ABOUT("关于")
     }
     private var settingsPage = SettingsPage.ROOT
     private var settingsHomeScroll = 0
+    private val splitSettings get() = resources.configuration.let { it.screenWidthDp >= 560 && it.screenWidthDp > it.screenHeightDp }
+    private var settingsMonitor: Job? = null
+    private var clearingStream = false
     private var updateOfflineControls: (() -> Unit)? = null
     private val removingDownloads = mutableSetOf<String>()
     private var refreshingAppearance = false
@@ -135,6 +139,7 @@ class MainActivity : CruiseActivity() {
         if (uri == null) return@registerForActivityResult
         try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         catch (_: SecurityException) { toast("目录权限未保留，请重新选择"); return@registerForActivityResult }
+        closeSourcePanels()
         app.scope.launch {
             val name = withContext(Dispatchers.IO) { DocumentFile.fromTreeUri(this@MainActivity, uri)?.name } ?: "本地音乐"
             val source = MusicSource(stableHash("local", uri.toString()), SourceKind.LOCAL, name, uri.toString())
@@ -144,6 +149,7 @@ class MainActivity : CruiseActivity() {
     }
     private val quarkLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) {
+            closeSourcePanels()
             if (result.data?.getBooleanExtra(QuarkLoginActivity.RECONNECTED, false) == true) {
                 toast("原音乐目录已重新连接")
                 // Resume the existing queue only when reconnect was requested for this track.
@@ -153,7 +159,7 @@ class MainActivity : CruiseActivity() {
         }
     }
     private val directLogin = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == RESULT_OK) { toast("夸克已授权，请选择音乐目录"); showQuarkFolders(SourceKind.QUARK_OPEN) }
+        if (result.resultCode == RESULT_OK) { closeSourcePanels();toast("夸克已授权，请选择音乐目录"); showQuarkFolders(SourceKind.QUARK_OPEN) }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -821,47 +827,87 @@ class MainActivity : CruiseActivity() {
     }
     private fun showSources() {
         if(detailsExpanded)setDetailsExpanded(false)
-        val (dialog, content) = panel("音乐来源")
-        if (library.sources.isNotEmpty()) {
-            section(content, "我的音乐目录")
-            library.sources.forEach { source ->
-                val row = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
-                val displayTitle = if(library.sources.count { it.title == source.title } > 1) source.title + when(source.kind) { SourceKind.LOCAL -> " · 本地"; SourceKind.QUARK -> " · 网页"; SourceKind.QUARK_OPEN -> " · Token" } else source.title
-                row.addView(TouchButton(this, displayTitle).apply { maxLines=2; setOnClickListener { selectedSource=source.id;showList(false);dialog.dismiss() } },LinearLayout.LayoutParams(-1,-2))
-                val actions = LinearLayout(this)
-                actions.addView(TouchButton(this,"管理").apply { textSize=18f;setOnClickListener { dialog.dismiss();showSourceManagement(source) } },LinearLayout.LayoutParams(0,-2,1f))
-                actions.addView(TouchButton(this,"移除目录",destructive=true).apply {
-                    textSize=18f;contentDescription="移除目录：$displayTitle"
-                    setOnClickListener { dialog.dismiss();confirmSourceRemoval(source) }
-                },LinearLayout.LayoutParams(0,-2,1f).apply { marginStart=dp(8) })
-                row.addView(actions,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(4) })
-                content.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
+        val (dialog,content)=panel("音乐来源",860,source=true)
+        val sources=library.sourcePresentations()
+        val footer=panels.getValue(dialog).footer
+        if(sources.isEmpty()) {
+            paragraph(content,"还没有音乐目录。选择本地文件夹或连接夸克网盘。")
+            action(content,"添加音乐目录",click=::showAddSource)
+            action(content,"账号管理",click=::showAccountManagement)
+        } else {
+            val compact=resources.configuration.screenWidthDp<540
+            for(item in sources) {
+                val source=item.source
+                val row=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+                val select=TouchButton(this,item.name).apply {
+                    text=item.label()
+                    gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                    textSize=if(compact)18f else 20f
+                    maxLines=if(compact)3 else 2
+                    selectedState(source.id==selectedSource)
+                    contentDescription=item.description
+                    setOnClickListener {
+                        selectedSource=source.id
+                        showList(false)
+                        closeSourcePanels()
+                    }
+                }
+                row.addCell(select)
+                val tools=LinearLayout(this)
+                val manage=TouchButton(this,"管理").apply {
+                    fitPanelLabel()
+                    contentDescription="管理：${item.name}"
+                    setOnClickListener { showSourceManagement(item) }
+                }
+                val remove=TouchButton(this,"移除目录",destructive=true).apply {
+                    fitPanelLabel(17)
+                    contentDescription="移除目录：${item.name}"
+                    setOnClickListener { confirmSourceRemoval(item) }
+                }
+                tools.addCell(manage,.76f)
+                tools.addCell(remove)
+                if(!compact)row.addView(tools,LinearLayout.LayoutParams(dp(if(resources.configuration.fontScale>1.3f)212 else 188),-2).apply { marginStart=dp(8) })
+                content.addView(row,LinearLayout.LayoutParams(-1,-2).apply { if(content.isNotEmpty())topMargin=dp(12) })
+                if(compact)content.addView(tools,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
             }
-            action(content,"查看全部音乐") { selectedSource=null;showList(false);dialog.dismiss() }
+            footer.visibility=View.VISIBLE
+            val buttons=LinearLayout(this)
+            fun option(label:String,primary:Boolean=false,click:()->Unit) {
+                buttons.addCell(TouchButton(this,label,primary).apply {
+                    fitPanelLabel()
+                    setOnClickListener { click() }
+                })
+            }
+            option("全部音乐") { closeSourcePanels();showAllMusic() }
+            option(if(compact)"添加目录" else "添加音乐目录",true,::showAddSource)
+            option("账号管理",click=::showAccountManagement)
+            footer.addView(buttons)
         }
-        action(content,"添加音乐目录") { dialog.dismiss();showAddSource() }
-        action(content,"账号管理") { dialog.dismiss();showAccountManagement() }
-        if (packageName.endsWith(".authcheck") && app.preferences.contains("quarkDirectAccount")) {
+        if(packageName.endsWith(".authcheck") && app.preferences.contains("quarkDirectAccount")) {
             section(content,"验证工具")
-            action(content,"检查新授权") { dialog.dismiss();checkDirectAuthorization() }
-            action(content,"检查后3首缓存") { dialog.dismiss();checkLookAheadCache() }
+            action(content,"检查新授权") { closeSourcePanels();checkDirectAuthorization() }
+            action(content,"检查后3首缓存") { closeSourcePanels();checkLookAheadCache() }
         }
         showPanel(dialog)
     }
-    private fun showSourceManagement(source: MusicSource) {
-        val (dialog, content) = panel("目录管理")
-        val method = when(source.kind) { SourceKind.LOCAL -> "本地目录"; SourceKind.QUARK -> "网页登录"; SourceKind.QUARK_OPEN -> "Token 授权" }
-        paragraph(content,"${source.title}\n$method")
-        action(content,"刷新音乐目录") { dialog.dismiss();app.scope.launch { app.library.scan(source);lyricsCache.invalidate() } }
-        action(content,"移除音乐目录",destructive=true) {
-            dialog.dismiss()
-            confirmSourceRemoval(source)
+    private fun showSourceManagement(item:SourcePresentation) {
+        val (dialog,content)=panel("目录管理",closeLabel="返回",source=true)
+        section(content,item.name)
+        paragraph(content,item.details)
+        action(content,"刷新音乐目录") {
+            closeSourcePanels()
+            app.scope.launch { app.library.scan(item.source);lyricsCache.invalidate() }
         }
+        action(content,"移除音乐目录",destructive=true) { confirmSourceRemoval(item) }
         showPanel(dialog)
     }
-    private fun confirmSourceRemoval(source: MusicSource) {
-        confirmLocalRemoval("移除 ${source.title}","移除此目录的本机曲库、队列条目和离线缓存。原始音乐文件和其他目录不受影响。") {
-            if(selectedSource == source.id) selectedSource=null
+    private fun confirmSourceRemoval(item:SourcePresentation) {
+        val source=item.source
+        val impact="移除此目录的本机曲库、队列条目和离线缓存。原始音乐文件和其他目录不受影响。"
+        confirmLocalRemoval("移除 ${item.name}","${item.details}\n$impact") {
+            if(controller==null) { toast("播放器正在连接，请稍后重试");return@confirmLocalRemoval }
+            closeSourcePanels()
+            if(selectedSource==source.id)selectedSource=null
             command(PlaybackService.REMOVE_SOURCE,Bundle().apply { putString("sourceId",source.id) })
         }
     }
@@ -870,23 +916,28 @@ class MainActivity : CruiseActivity() {
         if(app.preferences.contains("quarkAccount"))showQuarkFolders() else launchWebLogin(null)
     }
     private fun showAddSource() {
-        val (dialog, content)=panel("添加音乐目录")
-        action(content,cloudActionLabel()) { dialog.dismiss();openCloudSource() }
-        action(content,"本地音乐目录") { dialog.dismiss();localDirectory.launch(null) }
+        val (dialog, content)=panel("添加音乐目录",closeLabel="返回",source=true)
+        action(content,cloudActionLabel()) { openCloudSource() }
+        action(content,"本地音乐目录") { localDirectory.launch(null) }
         showPanel(dialog)
     }
     private fun showAccountManagement() {
-        val (dialog,content)=panel("账号管理")
+        val (dialog,content)=panel("账号管理",closeLabel="返回",source=true)
         paragraph(content,if(app.preferences.contains("quarkAccount")) "网页登录已连接，选择音乐目录时会复用已保存的登录状态。" else "默认使用网页扫码登录，连接后即可选择音乐目录。")
-        if(app.preferences.contains("quarkAccount"))action(content,"夸克网盘目录") { dialog.dismiss();showQuarkFolders() }
-        action(content,if(app.preferences.contains("quarkAccount")) "重新扫码登录" else "扫码登录夸克") { dialog.dismiss();launchWebLogin(app.preferences.getString("quarkAccount", null)) }
+        if(app.preferences.contains("quarkAccount"))action(content,"夸克网盘目录") { showQuarkFolders() }
+        action(content,if(app.preferences.contains("quarkAccount")) "重新扫码登录" else "扫码登录夸克") { launchWebLogin(app.preferences.getString("quarkAccount", null)) }
         section(content,"其他登录方式")
-        if(app.preferences.contains("quarkDirectAccount"))action(content,"Token 授权目录") { dialog.dismiss();showQuarkFolders(SourceKind.QUARK_OPEN) }
-        action(content,if(app.preferences.contains("quarkDirectAccount")) "重新 Token 授权" else "使用 Token 授权") { dialog.dismiss();directLogin.launch(Intent(this,QuarkDirectLoginActivity::class.java)) }
+        if(app.preferences.contains("quarkDirectAccount") && app.openConnections.directConfigured)action(content,"Token 授权目录") { showQuarkFolders(SourceKind.QUARK_OPEN) }
+        val supported=app.openConnections.directConfigured
+        action(content,if(app.preferences.contains("quarkDirectAccount")) "重新 Token 授权" else "使用 Token 授权") {
+            launchTokenLogin()
+        }.isEnabled=supported
+        if(!supported)paragraph(content,"本安装包未配置 Token 授权，请使用上方的网页扫码登录。")
         app.preferences.getString("quarkDirectAccount",null)?.let { account ->
             action(content,"移除 Token 授权与目录",destructive=true) {
-                dialog.dismiss()
                 confirmLocalRemoval("移除本机 Token 授权", "清除本机 Token 凭证、对应音乐目录、队列条目和离线缓存。网页登录和网盘文件不受影响。") {
+                    if(controller==null) { toast("播放器正在连接，请稍后重试");return@confirmLocalRemoval }
+                    closeSourcePanels()
                     selectedSource = null
                     command(PlaybackService.DISCONNECT_TOKEN, Bundle().apply { putString("accountId", account) })
                 }
@@ -894,10 +945,19 @@ class MainActivity : CruiseActivity() {
         }
         showPanel(dialog)
     }
-    private fun confirmLocalRemoval(title: String, message: String, action: () -> Unit) {
+    private fun confirmLocalRemoval(title: String, message: String, action: () -> Unit) =
+        confirmAction(title,message,"移除",action)
+    private fun confirmAction(title: String, message: String, confirm: String, action: () -> Unit) {
         val dialog = AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setNegativeButton("取消",null).setPositiveButton("移除") { _, _ -> action() }.create()
+            .setNegativeButton("取消",null).setPositiveButton(confirm) { _, _ -> action() }.create()
         dialog.window?.setWindowAnimations(0); dialog.show(); Design.styleDialog(dialog,this,destructive=true)
+    }
+    private fun launchTokenLogin() {
+        if(!app.openConnections.directConfigured) {
+            toast("本安装包未配置 Token 授权，请使用网页扫码登录")
+            return
+        }
+        directLogin.launch(Intent(this,QuarkDirectLoginActivity::class.java))
     }
     private fun launchWebLogin(account: String?, retryTrack: String? = null) {
         quarkLogin.launch(Intent(this, QuarkLoginActivity::class.java).apply {
@@ -910,21 +970,26 @@ class MainActivity : CruiseActivity() {
         val source = library.sources.firstOrNull { it.id == track.sourceId } ?: run { showSources(); return }
         when (source.kind) {
             SourceKind.QUARK -> launchWebLogin(source.accountId, track.id)
-            SourceKind.QUARK_OPEN -> directLogin.launch(Intent(this, QuarkDirectLoginActivity::class.java))
+            SourceKind.QUARK_OPEN -> launchTokenLogin()
             SourceKind.LOCAL -> showSources()
         }
     }
     private fun showQuarkFolders(kind: SourceKind = SourceKind.QUARK) {
         val account = app.preferences.getString(if (kind == SourceKind.QUARK_OPEN) "quarkDirectAccount" else "quarkAccount", null) ?: return
-        val (dialog, content) = panel("选择夸克目录")
+        val (dialog, content) = panel("选择夸克目录",820,closeLabel="",source=true)
         val path = Design.label(this, "全部文件", 21f, Design.accent)
         content.addView(path)
         val note = Design.label(this, "正在读取目录…", 19f, Design.secondary)
         content.addView(note, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         val folders = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(folders)
-        val recursive = CalmSwitch(this).apply { text = "包含子目录中的音乐"; textSize = 21f; setTextColor(Design.text); isChecked = true; minHeight = dp(76) }
-        content.addView(recursive)
+        val recursive = CalmSwitch(this).apply {
+            text="包含子目录"
+            textSize=17f
+            setTextColor(Design.text)
+            isChecked=true
+            minHeight=dp(56)
+        }
         var current = RemoteEntry("0", "夸克音乐", true, 0, "")
         val stack = ArrayDeque<RemoteEntry>()
         var visibleFiles: List<RemoteEntry>? = null
@@ -936,10 +1001,21 @@ class MainActivity : CruiseActivity() {
         }
         fun pathFor(entry: RemoteEntry) = org.json.JSONArray((stack.toList() + entry).filter { it.id != "0" }.map { it.name }).toString()
         var job: Job? = null
-        val choose = TouchButton(this, "使用这个目录", true).apply { isEnabled = false }
+        val choose = TouchButton(this, "使用当前目录", true).apply { fitPanelLabel();isEnabled=false }
+        val cancel = TouchButton(this, "取消").apply { fitPanelLabel();setOnClickListener { dialog.dismiss() } }
+        val views=panels.getValue(dialog)
+        val footer=views.footer
+        footer.visibility=View.VISIBLE
+        val buttons=LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+        if(resources.configuration.screenWidthDp>=540)buttons.addCell(recursive,1.35f) else footer.addView(recursive)
+        buttons.addCell(cancel,.65f)
+        buttons.addCell(choose,1.2f)
+        footer.addView(buttons)
         lateinit var load: (RemoteEntry) -> Unit
         load = { entry ->
             current = entry; choose.isEnabled = false; path.text = (stack.map { it.name } + entry.name).joinToString(" / ")
+            views.heading.updateText(if(stack.isEmpty())"选择夸克目录" else "当前目录 · ${entry.name}")
+            views.scroll.scrollTo(0,0)
             visibleFiles = null
             val explicitlyBrowse = browseOnce; browseOnce = false
             note.text = "正在读取目录…"; folders.removeAllViews(); job?.cancel()
@@ -952,7 +1028,7 @@ class MainActivity : CruiseActivity() {
                             app.database.existingSource(access) to app.database.matchingSourcePaths(access, identityPath)
                         }
                         if (existing != null) {
-                            note.text = "该目录已在曲库中，可直接使用，无需重新读取"
+                            note.text = "已添加该目录。更改子目录选项后将重新扫描。"
                             recursive.isChecked = existing.recursive
                             choose.isEnabled = true
                             action(folders,"继续浏览子目录") { browseOnce = true; load(entry) }
@@ -960,10 +1036,11 @@ class MainActivity : CruiseActivity() {
                         }
                         if (candidates.isNotEmpty()) {
                             note.text = "该目录可能已添加。同一账号的同一目录可直接复用曲库。"
+                            val labels=library.sourcePresentations().associate { it.source.id to it.description }
                             candidates.forEach { candidate ->
-                                val mode = if(candidate.kind == SourceKind.QUARK) "网页" else "Token"
-                                action(folders,"同一账号目录，使用 ${candidate.title}（$mode）") {
-                                    dialog.dismiss(); registerQuarkDirectory(access, identityPath, confirmedExistingId = candidate.id)
+                                val label=labels[candidate.id] ?: candidate.title
+                                action(folders,"复用已有目录 · $label") {
+                                    registerQuarkDirectory(access, identityPath, confirmedExistingId = candidate.id)
                                 }
                             }
                             action(folders,"不同账号或目录，继续浏览") { independentRoots += entry.id; browseOnce = true; load(entry) }
@@ -984,7 +1061,7 @@ class MainActivity : CruiseActivity() {
                     if (e is UserError && e.needsLogin) {
                         action(folders, "重新登录夸克") {
                             dialog.dismiss()
-                            if (kind == SourceKind.QUARK_OPEN) directLogin.launch(Intent(this@MainActivity, QuarkDirectLoginActivity::class.java))
+                            if (kind == SourceKind.QUARK_OPEN) launchTokenLogin()
                             else launchWebLogin(account)
                         }
                     } else {
@@ -996,16 +1073,22 @@ class MainActivity : CruiseActivity() {
         choose.setOnClickListener {
             val source = sourceFor(current)
             val directoryPath = pathFor(current)
-            dialog.dismiss()
-            registerQuarkDirectory(source, directoryPath, independent = current.id in independentRoots, initialChildren = visibleFiles)
+            if(job?.isActive==true)return@setOnClickListener
+            job=registerQuarkDirectory(source,directoryPath,independent=current.id in independentRoots,initialChildren=visibleFiles)
         }
-        content.addView(choose, LinearLayout.LayoutParams(-1, dp(76)).apply { topMargin = dp(16) })
+        dialog.onBackPressedDispatcher.addCallback(dialog,object:OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if(stack.isEmpty())dialog.dismiss() else load(stack.removeLast())
+            }
+        })
         dialog.setOnDismissListener { job?.cancel() }
         showPanel(dialog); load(current)
     }
     private fun registerQuarkDirectory(source: MusicSource, path: String, confirmedExistingId: String? = null,
-        independent: Boolean = false, initialChildren: List<RemoteEntry>? = null) {
+        independent: Boolean = false, initialChildren: List<RemoteEntry>? = null): Job {
+        val picker=sourcePanels.last()
         fun submit(existing: String? = null, asIndependent: Boolean = independent) {
+            closeSourcePanels()
             val revision=++navigationRevision
             app.scope.launch {
                 try {
@@ -1015,18 +1098,20 @@ class MainActivity : CruiseActivity() {
                 catch (e: Exception) { if (!isDestroyed) toast(readableError(e)) }
             }
         }
-        lifecycleScope.launch {
+        return lifecycleScope.launch {
             if (confirmedExistingId != null || independent) { submit(confirmedExistingId); return@launch }
             val (existing, candidates) = withContext(Dispatchers.IO) {
                 app.database.existingSource(source) to app.database.matchingSourcePaths(source, path)
             }
+            if(!picker.isShowing)return@launch
             if (existing != null) { submit(); return@launch }
             if (candidates.isEmpty()) { submit(); return@launch }
-            val (dialog, content) = panel("此目录可能已添加")
+            val (dialog, content) = panel("此目录可能已添加",closeLabel="返回",source=true)
             paragraph(content, "若是同一夸克账号下的同一目录，请使用已有来源，曲库只保留一份，不会再次扫描。不同账号或不同目录请选择独立添加。")
+            val labels=library.sourcePresentations().associate { it.source.id to it.description }
             candidates.forEach { candidate ->
-                val mode = if (candidate.kind == SourceKind.QUARK) "网页登录" else "Token 授权"
-                action(content, "使用已有：${candidate.title}（$mode）") { dialog.dismiss(); submit(candidate.id) }
+                val label=labels[candidate.id] ?: candidate.title
+                action(content, "使用已有：$label") { dialog.dismiss(); submit(candidate.id) }
             }
             action(content, "不同账号或目录，独立添加") { dialog.dismiss(); submit(asIndependent = true) }
             showPanel(dialog)
@@ -1096,61 +1181,87 @@ class MainActivity : CruiseActivity() {
     private fun showSettings(scrollY: Int = 0) = showSettings(scrollY,SettingsPage.ROOT)
     private fun showSettings(scrollY: Int, page: SettingsPage) {
         settingsDialog?.takeIf { it.isShowing }?.let { return }
-        val (dialog,content)=panel(page.title)
+        val (dialog,content)=panel("设置",if(splitSettings)920 else 640)
         settingsDialog=dialog
-        settingsPage=page
+        settingsPage=if(splitSettings && page==SettingsPage.ROOT)SettingsPage.PLAYBACK else page
+        if(!BottomClearance.available(this,BottomClearance.selected(this))) {
+            dialog.setButton(AlertDialog.BUTTON_NEUTRAL,"恢复自动") { _,_ ->
+                BottomClearance.select(this,0)
+                refreshAppearance(false)
+            }
+        }
         populateSettings(dialog,content)
         dialog.setOnDismissListener {
-            if(settingsDialog===dialog) { settingsDialog=null;updateOfflineControls=null }
+            if(settingsDialog===dialog) {
+                settingsDialog=null
+                updateOfflineControls=null
+                settingsMonitor?.cancel()
+            }
         }
         showPanel(dialog)
         val back=object: OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if(settingsPage==SettingsPage.ROOT)dialog.dismiss()
+                if(splitSettings || settingsPage==SettingsPage.ROOT)dialog.dismiss()
                 else changeSettingsPage(dialog,SettingsPage.ROOT)
             }
         }
         dialog.onBackPressedDispatcher.addCallback(dialog,back)
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
-            text=if(page==SettingsPage.ROOT)"完成" else "返回"
+            text=if(splitSettings || settingsPage==SettingsPage.ROOT)"完成" else "返回"
             setOnClickListener { back.handleOnBackPressed() }
         }
         panels[dialog]?.scroll?.apply { id=R.id.settings_scroll;post { scrollTo(0,scrollY) } }
     }
     private fun changeSettingsPage(dialog: AlertDialog,page: SettingsPage) {
         val views=panels[dialog] ?: return
+        if(settingsPage==page)return
         if(settingsPage==SettingsPage.ROOT)settingsHomeScroll=views.scroll.scrollY
         settingsPage=page
-        views.heading.text=page.title
         views.content.removeAllViews()
         populateSettings(dialog,views.content)
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text=if(page==SettingsPage.ROOT)"完成" else "返回"
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text=if(splitSettings || page==SettingsPage.ROOT)"完成" else "返回"
         views.scroll.post { views.scroll.scrollTo(0,if(page==SettingsPage.ROOT)settingsHomeScroll else 0) }
         ViewCompat.setAccessibilityPaneTitle(views.content,page.title)
     }
     private fun populateSettings(dialog: AlertDialog, content: LinearLayout) {
+        settingsMonitor?.cancel()
         updateOfflineControls=null
-        when(settingsPage) {
-            SettingsPage.ROOT -> {
-                val columns=if(resources.configuration.screenWidthDp>=560 && resources.configuration.fontScale<=1.3f)2 else 1
-                SettingsPage.entries.filter { it!=SettingsPage.ROOT }.chunked(columns).forEach { pages ->
-                    val row=LinearLayout(this)
-                    pages.forEachIndexed { index,page ->
-                        val button=TouchButton(this,page.title).apply { setOnClickListener { changeSettingsPage(dialog,page) } }
-                        row.addView(button,LinearLayout.LayoutParams(0,-2,1f).apply { if(index>0)marginStart=dp(12) })
-                    }
-                    content.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12) })
+        val views=panels.getValue(dialog)
+        views.heading.text=if(splitSettings)"设置" else settingsPage.title
+        views.categories.visibility=if(splitSettings)View.VISIBLE else View.GONE
+        if(splitSettings || settingsPage==SettingsPage.ROOT) {
+            val menu=if(splitSettings)views.navigation else content
+            menu.removeAllViews()
+            SettingsPage.entries.filter { it!=SettingsPage.ROOT }.forEach { page ->
+                val button=TouchButton(this,page.title).apply {
+                    fitPanelLabel()
+                    if(splitSettings)selectedState(page==settingsPage)
+                    setOnClickListener { if(page!=settingsPage)changeSettingsPage(dialog,page) }
                 }
+                menu.addView(button,LinearLayout.LayoutParams(-1,-2).apply {
+                    if(menu.isNotEmpty())topMargin=dp(8)
+                })
             }
+        }
+        when(settingsPage) {
+            SettingsPage.ROOT -> Unit
             SettingsPage.PLAYBACK -> {
                 toggle(content,"启动时自动播放","resumeOnOpen",false)
                 paragraph(content,"启动应用后，从上次歌曲和进度继续播放。")
                 paragraph(content,"熄屏时自动暂停并保存进度，亮屏后点击继续播放。")
-                action(content,"封面与歌词") { dialog.dismiss();showTrackDetails() }
+                if(currentTrack()!=null)action(content,"查看封面与歌词") { dialog.dismiss();showTrackDetails() }
             }
             SettingsPage.CAR -> {
                 action(content,"方向盘按键") { showSteeringSettings() }
+                val steering=paragraph(content,app.steeringStatus.value.connection)
                 action(content,"仪表媒体显示") { showDashboardSettings() }
+                val dashboard=paragraph(content,app.dashboardStatus.value.detail)
+                settingsMonitor=lifecycleScope.launch {
+                    repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        launch { app.steeringStatus.collect { steering.updateText(it.connection) } }
+                        launch { app.dashboardStatus.collect { dashboard.updateText(it.detail) } }
+                    }
+                }
                 action(content,"底部留白 · ${BottomClearance.label(this)}") { showBottomClearance() }
             }
             SettingsPage.STORAGE -> populateStorageSettings(content)
@@ -1172,7 +1283,18 @@ class MainActivity : CruiseActivity() {
         }
     }
     private fun populateStorageSettings(content: LinearLayout) {
-        val song=Design.label(this,"",20f,Design.accent,true)
+        toggle(content,"自动缓存后 3 首","prefetchNextTracks",true)
+        val usage=Design.label(this,"正在读取空间占用…",18f,Design.secondary)
+        content.addView(usage)
+        var streamBytes=0L
+        lateinit var clear:TouchButton
+        clear=action(content,"清理流式缓存") {
+            if(streamBytes>0 && !clearingStream)confirmCacheClear(clear,streamBytes)
+        }
+        clear.isEnabled=false
+        val status=Design.label(this,"",17f,Design.secondary).apply { setPadding(0,dp(8),0,0) }
+        content.addView(status)
+        val song=Design.label(this,"",19f,Design.accent,true).apply { setPadding(0,dp(16),0,0) }
         content.addView(song)
         val keep=action(content,"保留当前歌曲离线") { keepCurrentOffline();updateOfflineControls?.invoke() }
         val remove=action(content,"移除当前歌曲的离线下载",destructive=true) {
@@ -1182,19 +1304,50 @@ class MainActivity : CruiseActivity() {
             val track=currentTrack()
             val state=cacheStatus.takeIf { track!=null && it.key==track.cacheKey }
             val busy=track!=null && (track.cacheKey==pendingOffline || track.cacheKey in removingDownloads)
-            song.updateText(if(track==null)"尚未选择歌曲" else "${track.title} · ${state?.text ?: "正在检查缓存"}")
+            song.visibility=if(track==null)View.GONE else View.VISIBLE
+            if(track!=null)song.updateText("${track.title} · ${state?.text ?: "正在检查缓存"}")
+            keep.visibility=if(state?.offline?.canDownload==true)View.VISIBLE else View.GONE
+            remove.visibility=if(state?.offline?.canRemove==true)View.VISIBLE else View.GONE
             keep.isEnabled=!busy && state?.offline?.canDownload==true
             remove.isEnabled=!busy && state?.offline?.canRemove==true
+            status.updateText(controller?.sessionExtras?.getString("prefetchStatus").orEmpty())
+            status.visibility=if(status.text.isEmpty())View.GONE else View.VISIBLE
         }
         updateOfflineControls?.invoke()
-        toggle(content,"自动缓存后 3 首","prefetchNextTracks",true)
-        paragraph(content,"按播放顺序缓存后 3 首完整歌曲，所有网络均可使用。网络恢复后自动重试。")
-        controller?.sessionExtras?.getString("prefetchStatus")?.let { paragraph(content,it) }
-        paragraph(content,"流式缓存按存储空间自动设限，最多 2 GiB。已保留的离线音乐单独存放。")
-        action(content,"清理流式缓存") {
+        paragraph(content,"自动缓存使用所有网络，断网后会重试。清理流式缓存会保留离线音乐和播放进度。")
+        settingsMonitor=lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while(isActive) {
+                    try {
+                        val (stream,limit,offline)=withContext(Dispatchers.IO) {
+                            val cache=app.media
+                            Triple(cache.stream.cacheSpace,cache.streamLimitBytes,cache.offline.cacheSpace)
+                        }
+                        streamBytes=stream
+                        usage.updateText("流式缓存  ${fileSize(stream)} / ${fileSize(limit)}\n离线下载  ${fileSize(offline)}")
+                        clear.isEnabled=stream>0 && !clearingStream
+                        clear.updateText(if(clearingStream)"正在清理…" else "清理流式缓存")
+                    } catch(e: CancellationException) { throw e }
+                    catch(_: Exception) { usage.text="暂时无法读取缓存占用";clear.isEnabled=false }
+                    delay(1000)
+                }
+            }
+        }
+    }
+    private fun fileSize(bytes: Long) = android.text.format.Formatter.formatFileSize(this,bytes)
+    private fun confirmCacheClear(button:TouchButton,bytes:Long) {
+        confirmAction("清理流式缓存","预计释放 ${fileSize(bytes)}。已保留的离线音乐和播放进度不受影响。","清理") {
+            if(clearingStream)return@confirmAction
+            clearingStream=true
+            button.isEnabled=false
+            button.text="正在清理…"
             lifecycleScope.launch {
-                withContext(Dispatchers.IO) { app.media.clearStreaming() }
-                toast("流式缓存已清理，离线音乐和进度已保留")
+                try {
+                    withContext(Dispatchers.IO) { app.media.clearStreaming() }
+                    toast("已清理流式缓存")
+                } catch(e: CancellationException) { throw e }
+                catch(e: Exception) { toast(readableError(e)) }
+                finally { clearingStream=false }
             }
         }
     }
@@ -1222,21 +1375,25 @@ class MainActivity : CruiseActivity() {
         }
     }
     private fun showBottomClearance() {
-        val (dialog, content) = panel("底部留白 · ${BottomClearance.label(this)}")
-        paragraph(content, "调整应用窗口底部的避让高度，为原车底栏留出空间。选择后立即生效并保存，自动可恢复默认窗口。")
+        val (dialog, content) = panel("底部留白")
+        val limited=BottomClearance.presets.any { !BottomClearance.available(this,it.first) }
         val choices = mutableListOf<Pair<Int, TouchButton>>()
         val columns = ((minOf(640, resources.configuration.screenWidthDp - 32) - 48 + 8) / 104).coerceIn(1, 5)
         BottomClearance.presets.chunked(columns).forEach { rowChoices ->
             val row = LinearLayout(this)
             rowChoices.forEach { (height, label) ->
                 val button = TouchButton(this, label).apply {
+                    fitPanelLabel()
+                    if(BottomClearance.viewport(this@MainActivity)>=dp(370))minHeight=dp(76)
                     selectedState(height == BottomClearance.selected(this@MainActivity))
+                    isEnabled=BottomClearance.available(this@MainActivity,height)
+                    contentDescription=if(height==0)"自动，按系统留白" else "$label，${height} dp"
                     setOnClickListener {
                         BottomClearance.select(this@MainActivity, height)
                         refreshAppearance(false)
                         choices.forEach { (value, view) -> view.selectedState(value == height) }
-                        panels[dialog]?.heading?.text = "底部留白 · ${BottomClearance.label(this@MainActivity)}"
-                        Design.styleDialog(dialog, this@MainActivity)
+                        stylePanel(dialog)
+                        panels[dialog]?.scroll?.scrollTo(0,0)
                     }
                 }
                 choices += height to button
@@ -1245,58 +1402,107 @@ class MainActivity : CruiseActivity() {
             repeat(columns-rowChoices.size) { row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart=dp(8) }) }
             content.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin=dp(12) })
         }
+        paragraph(content,if(limited)"当前窗口高度不足，部分档位不可用。选「自动」可恢复系统留白。" else "选择后立即保存。选「自动」按系统留白，其他档位为原车底栏预留空间。")
         showPanel(dialog)
     }
     private fun showSteeringSettings() {
         val settings = SteeringSettings(app.preferences)
-        val (dialog, content) = panel("方向盘按键")
-        paragraph(content, "标准媒体按键通常无需设置。原车按键无响应时，可开启车机适配；请停车后配置。")
-        toggle(content, "启用 OneOS 车机适配", SteeringSettings.ENABLED, false)
-        toggle(content, "诊断模式（不执行映射）", SteeringSettings.DETECT_ONLY, false)
-        paragraph(content, "请先开启车机适配。诊断模式记录按键和菜单，不执行映射，也不阻断原有系统媒体键。")
-        val status = Design.label(this, "", 20f, Design.secondary).apply { setLineSpacing(dp(5).toFloat(), 1f) }
-        content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(8) })
-        val reconnect = action(content, "重新连接车机按键") {
-            if (settings.enabled) app.preferences.edit().putLong(SteeringSettings.RECONNECT, android.os.SystemClock.elapsedRealtime()).apply()
-        }.apply { isEnabled = settings.enabled }
-        action(content, "复制诊断信息") {
-            val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-            val report = "车机适配：${settings.enabled}；诊断模式：${settings.detectOnly}\n" +
-                app.steeringStatus.value.diagnosticReport(version, Build.VERSION.SDK_INT)
-            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Cruise Tune 按键诊断", report))
-            toast("诊断已复制，可粘贴发送")
+        val (dialog, content) = panel("方向盘按键",840)
+        val enabled=toggle(content,"启用 OneOS 车机适配",SteeringSettings.ENABLED,false)
+        val connection=Design.label(this,"",18f,Design.secondary)
+        content.addView(connection)
+        val wide=resources.configuration.screenWidthDp>=560
+        fun row()=LinearLayout(this).also {
+            content.addView(it,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(8) })
         }
-        paragraph(content, "仅在方向盘切到媒体菜单后控制播放；其他菜单或状态未知时不执行。单击等待 350 毫秒识别双击；双击、长按默认不执行。熄屏和通话时不会恢复播放。")
-        val refreshButtons = mutableListOf<() -> Unit>()
-        for (key in SteeringKey.entries) {
-            section(content, key.label)
-            for (gesture in SteeringGesture.entries) {
-                val label = { "${gesture.label} · ${settings.action(key, gesture).label}" }
-                lateinit var button: TouchButton
-                button = action(content, label()) {
-                    val (choose, choices) = panel("${key.label} · ${gesture.label}")
-                    for (action in SteeringAction.entries) {
-                        action(choices, action.label) {
-                            settings.setAction(key, gesture, action); button.text = label()
-                            button.contentDescription = "${key.label}，${label()}"; choose.dismiss()
-                        }.selectedState(settings.action(key, gesture) == action)
+        fun cellTitle(value:String)=Design.label(this,value,17f,Design.secondary).apply {
+            gravity=Gravity.CENTER
+            maxLines=1
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this,12,18,1,TypedValue.COMPLEX_UNIT_SP)
+        }
+        val header=row()
+        if(wide)header.addCell(cellTitle("按键"),.78f)
+        SteeringGesture.entries.forEach { header.addCell(cellTitle(it.label)) }
+        val mappings=mutableListOf<() -> Unit>()
+        for(key in SteeringKey.entries) {
+            if(!wide)section(content,key.label)
+            val cells=row().apply { gravity=Gravity.CENTER_VERTICAL }
+            if(wide)cells.addCell(cellTitle(key.label),.78f)
+            for(gesture in SteeringGesture.entries) {
+                val button=TouchButton(this,"").apply {
+                    fitPanelLabel()
+                    if(!wide) { minHeight=dp(76);maxLines=2 }
+                }
+                fun update() {
+                    val action=settings.action(key,gesture)
+                    button.text=when {
+                        action!=SteeringAction.TOGGLE -> action.label
+                        wide -> "播放/暂停"
+                        else -> "播放\n暂停"
+                    }
+                    button.contentDescription="${key.label}，${gesture.label}，${action.label}"
+                }
+                mappings+=::update
+                update()
+                button.setOnClickListener {
+                    val (choose,choices)=panel("${key.label} · ${gesture.label}",closeLabel="取消")
+                    for(option in SteeringAction.entries) {
+                        action(choices,option.label) {
+                            settings.setAction(key,gesture,option)
+                            update()
+                            choose.dismiss()
+                        }.selectedState(settings.action(key,gesture)==option)
                     }
                     showPanel(choose)
                 }
-                button.contentDescription = "${key.label}，${label()}"
-                refreshButtons += { button.text = label(); button.contentDescription = "${key.label}，${label()}" }
+                cells.addCell(button)
             }
         }
-        action(content, "恢复默认按键动作") {
-            settings.resetMappings()
-            refreshButtons.forEach { it() }
+        val diagnostics=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;visibility=View.GONE }
+        lateinit var diagnosticToggle: TouchButton
+        diagnosticToggle=action(content,"诊断与连接") {
+            val expanded=diagnostics.visibility!=View.VISIBLE
+            diagnostics.visibility=if(expanded)View.VISIBLE else View.GONE
+            diagnosticToggle.text=if(expanded)"收起诊断与连接" else "诊断与连接"
+            ViewCompat.setStateDescription(diagnosticToggle,if(expanded)"已展开" else "已收起")
+            if(expanded)panels[dialog]?.scroll?.post { panels[dialog]?.scroll?.scrollTo(0,diagnosticToggle.top) }
         }
-        val observe = lifecycleScope.launch {
+        content.addView(diagnostics)
+        val detect=toggle(diagnostics,"诊断模式（不执行映射）",SteeringSettings.DETECT_ONLY,false)
+        val status=Design.label(this,"",18f,Design.secondary)
+        diagnostics.addView(status)
+        val reconnect=action(diagnostics,"重新连接车机按键") {
+            if(settings.enabled)app.preferences.edit().putLong(SteeringSettings.RECONNECT,android.os.SystemClock.elapsedRealtime()).apply()
+        }
+        action(diagnostics,"复制诊断信息") {
+            val version=packageManager.getPackageInfo(packageName,0).versionName.orEmpty()
+            val report="车机适配：${settings.enabled}；诊断模式：${settings.detectOnly}\n"+
+                app.steeringStatus.value.diagnosticReport(version,Build.VERSION.SDK_INT)
+            getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Cruise Tune 按键诊断",report))
+            toast("诊断已复制，可粘贴发送")
+        }
+        paragraph(diagnostics,"诊断模式仅记录按键，不执行映射。仅在原车媒体菜单中执行映射，单击等待 350 毫秒识别双击。")
+        action(content,"恢复默认按键动作",destructive=true) {
+            confirmAction("恢复默认按键动作","将重置三个按键的单击、双击和长按动作。","恢复默认") {
+                settings.resetMappings()
+                mappings.forEach { it() }
+                toast("已恢复默认按键动作")
+            }
+        }
+        paragraph(content,"请停车后配置。标准媒体键通常无需适配。")
+        fun refreshStatus() {
+            reconnect.isEnabled=enabled.isChecked
+            detect.isEnabled=enabled.isChecked
+            connection.text=if(enabled.isChecked && detect.isChecked)"诊断模式 · 不执行映射" else app.steeringStatus.value.connection
+        }
+        enabled.setOnClickListener { refreshStatus() }
+        detect.setOnClickListener { refreshStatus() }
+        val observe=lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 app.steeringStatus.collect { value ->
-                    reconnect.isEnabled = settings.enabled
-                    status.text = listOf(value.connection, value.detail, value.menu, value.lastEvent,
-                        "系统媒体键：${value.standardEvents} 次", value.lastAction).filter { it.isNotBlank() }.joinToString("\n")
+                    refreshStatus()
+                    status.text=listOf(value.detail,value.menu,value.lastEvent,"系统媒体键：${value.standardEvents} 次",value.lastAction)
+                        .filter { it.isNotBlank() }.joinToString("\n")
                 }
             }
         }
@@ -1306,7 +1512,6 @@ class MainActivity : CruiseActivity() {
     private fun showDashboardSettings() {
         val settings = DashboardSettings(app.preferences)
         val (dialog, content) = panel("仪表媒体显示")
-        paragraph(content, "播放 Cruise Tune 时向原车媒体服务发送歌曲信息。请在仪表切到媒体菜单确认显示；“已发送”不代表已收到仪表回执。")
         val enabled = CalmSwitch(this).apply {
             text = "同步到原车仪表"; textSize = 21f; setTextColor(Design.text); minHeight = dp(84)
             contentDescription = "同步到原车仪表"
@@ -1316,7 +1521,7 @@ class MainActivity : CruiseActivity() {
         content.addView(enabled, LinearLayout.LayoutParams(-1, -2))
         val status = Design.label(this, "", 20f, Design.secondary).apply {
             setLineSpacing(dp(5).toFloat(), 1f)
-            contentDescription = "仪表媒体同步状态"
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         content.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(8) })
         val recheck = action(content, "重新检查并发送") { command(PlaybackService.DASHBOARD_RECHECK) }
@@ -1352,11 +1557,11 @@ class MainActivity : CruiseActivity() {
             )
             toast("诊断已复制，可粘贴发送")
         }
-        paragraph(content, "关闭后立即停止新的同步。网络缓存、播放重试和方向盘按键不受此开关影响。封面同步将在文字与状态完成实车验证后再提供。")
+        paragraph(content, "开启后向原车发送歌曲信息。发送次数仅代表本机已发送，请在仪表媒体菜单确认显示。关闭后停止同步。")
         val observe = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 app.dashboardStatus.collect { value ->
-                    status.text = "${value.detail}\n本机已发送 ${value.sentCount} 次；需在仪表确认"
+                    status.updateText(if(value.enabled)"${value.detail}\n本机已发送 ${value.sentCount} 次，需在仪表确认" else value.detail)
                     recheck.isEnabled = value.enabled && value.kind != DashboardStatusKind.CHECKING
                     enabled.contentDescription = "同步到原车仪表，${if (enabled.isChecked) "已开启" else "已关闭"}"
                 }
@@ -1384,7 +1589,8 @@ class MainActivity : CruiseActivity() {
             currentSettings?.let { dialog -> panels[dialog]?.let { views ->
                 views.heading.setTextColor(Design.text)
                 views.content.removeAllViews();populateSettings(dialog,views.content)
-                Design.styleDialog(dialog,this)
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.visibility=if(BottomClearance.available(this,BottomClearance.selected(this)))View.GONE else View.VISIBLE
+                stylePanel(dialog)
                 views.scroll.post { views.scroll.scrollTo(0,settingsPosition) }
             } }
         } finally {refreshingAppearance=false}
@@ -1397,49 +1603,74 @@ class MainActivity : CruiseActivity() {
         paragraph(content, "应用窗口范围：(${origin[0]}, ${origin[1]}) 到 (${origin[0] + decor.width}, ${origin[1] + decor.height}) px\n底部避让：${BottomClearance.label(this)} · ${BottomClearance.selected(this)} dp")
         showPanel(dialog)
     }
-    private fun panel(title: String): Pair<AlertDialog, LinearLayout> {
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(16)) }
-        val scroll = ScrollView(this).apply { addView(content) }
-        val heading = Design.label(this, title, 28f, bold = true).apply { setPadding(dp(24), dp(24), dp(24), dp(8)) }
+    private fun panel(title: String, width: Int = 640, closeLabel: String = "完成", source: Boolean = false): Pair<AlertDialog, LinearLayout> {
+        val views = PanelViews(this, title, width)
         val dialog = object : AlertDialog(this) {
-            override fun dismiss() { super.dismiss(); panels.remove(this) }
+            override fun dismiss() {
+                super.dismiss()
+                panels.remove(this)
+                sourcePanels.remove(this)
+            }
         }.apply {
-            setCustomTitle(heading); setView(scroll)
-            setButton(AlertDialog.BUTTON_NEGATIVE,"完成") { _, _ -> dismiss() }
+            if(source && closeLabel.isNotBlank()) {
+                val bar=LinearLayout(this@MainActivity).apply { gravity=Gravity.CENTER_VERTICAL }
+                bar.addCell(views.heading)
+                bar.addView(TouchButton(this@MainActivity,closeLabel).apply {
+                    fitPanelLabel(17)
+                    setOnClickListener { dismiss() }
+                },LinearLayout.LayoutParams(dp(88),-2).apply { setMargins(0,dp(6),dp(12),dp(6)) })
+                setCustomTitle(bar)
+            } else setCustomTitle(views.heading)
+            setView(views.layout)
+            if(!source && closeLabel.isNotBlank())setButton(AlertDialog.BUTTON_NEGATIVE,closeLabel) { _, _ -> dismiss() }
         }
-        panels[dialog] = PanelViews(heading,scroll,content)
-        return dialog to content
+        panels[dialog] = views
+        if(source)sourcePanels.add(dialog)
+        return dialog to views.content
+    }
+    private fun closeSourcePanels() {
+        sourcePanels.toList().asReversed().forEach { it.dismiss() }
+    }
+    private fun stylePanel(dialog: AlertDialog) {
+        val views=panels[dialog] ?: return
+        Design.styleDialog(dialog,this,panelWidthDp=views.widthDp)
+        views.style(dialog)
     }
     private fun showPanel(dialog: AlertDialog) {
         dialog.window?.setWindowAnimations(0)
         dialog.show()
-        dialog.window?.setLayout(minOf(dp(640), resources.displayMetrics.widthPixels - dp(32)), ViewGroup.LayoutParams.WRAP_CONTENT)
-        Design.styleDialog(dialog,this)
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.apply { minHeight = dp(76); textSize = 21f; setTextColor(Design.accent) }
+        stylePanel(dialog)
     }
     private fun section(parent: LinearLayout, text: String) {
         parent.addView(Design.label(this,text,20f,Design.accent,true),LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(20);bottomMargin=dp(4) })
     }
-    private fun paragraph(parent: LinearLayout, text: String) {
-        parent.addView(Design.label(this, text, 20f, Design.secondary).apply { setLineSpacing(dp(5).toFloat(), 1f) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(8) })
+    private fun paragraph(parent: LinearLayout, text: String): TextView {
+        val label=Design.label(this,text,20f,Design.secondary).apply { setLineSpacing(dp(5).toFloat(),1f) }
+        parent.addView(label,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12);bottomMargin=dp(8) })
+        return label
     }
     private fun action(parent: LinearLayout, text: String, destructive: Boolean = false, click: () -> Unit): TouchButton {
-        val button = TouchButton(this,text,destructive=destructive).apply { maxLines=2;setOnClickListener { click() } }
+        val button = TouchButton(this,text,destructive=destructive).apply {
+            maxLines=2
+            setOnClickListener { click() }
+        }
         parent.addView(button,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12) })
         return button
     }
-    private fun toggle(parent: LinearLayout, text: String, key: String, default: Boolean) {
-        parent.addView(CalmSwitch(this).apply {
-            this.text = text; textSize = 21f; setTextColor(Design.text); minHeight = dp(84)
+    private fun toggle(parent: LinearLayout, text: String, key: String, default: Boolean): CalmSwitch {
+        val control=CalmSwitch(this).apply {
+            this.text = text; textSize = 20f; setTextColor(Design.text); minHeight = dp(if(BottomClearance.viewport(this@MainActivity)<dp(370))60 else 84)
             isChecked = app.preferences.getBoolean(key, default)
             setOnCheckedChangeListener { _, checked ->
                 app.preferences.edit().putBoolean(key, checked).apply()
                 if (key in listOf("dayMode","highContrast","reduceTransparency")) refreshAppearance()
                 else if(key=="reduceMotion") {
-                    panels.keys.toList().filter { it.isShowing }.forEach { Design.styleDialog(it,this@MainActivity) }
+                    panels.keys.toList().filter { it.isShowing }.forEach(::stylePanel)
                 }
             }
-        }, LinearLayout.LayoutParams(-1, -2))
+        }
+        parent.addView(control,LinearLayout.LayoutParams(-1,-2))
+        return control
     }
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED && !app.preferences.getBoolean("notificationAsked", false)) {

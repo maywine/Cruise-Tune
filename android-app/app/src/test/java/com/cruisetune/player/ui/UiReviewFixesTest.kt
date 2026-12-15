@@ -128,8 +128,15 @@ class UiReviewFixesTest {
             val dialog=ShadowDialog.getLatestDialog()
             val labels=views(dialog.window!!.decorView).filterIsInstance<TextView>()
             assertTrue(labels.any { it.text.toString()=="扫码登录夸克" })
-            labels.single { it.text.toString()=="使用 Token 授权" }.performClick()
-            assertEquals(QuarkDirectLoginActivity::class.java.name,shadowOf(activity.get()).nextStartedActivityForResult.intent.component!!.className)
+            val token=labels.single { it.text.toString()=="使用 Token 授权" }
+            assertEquals(app.openConnections.directConfigured,token.isEnabled)
+            token.performClick()
+            if(app.openConnections.directConfigured) {
+                assertEquals(QuarkDirectLoginActivity::class.java.name,shadowOf(activity.get()).nextStartedActivityForResult.intent.component!!.className)
+            } else {
+                assertNull(shadowOf(activity.get()).nextStartedActivityForResult)
+                assertTrue(labels.any { it.text.contains("未配置 Token 授权") })
+            }
         } finally {activity.pause().stop().destroy()}
     }
     private fun measure(activity:MainActivity,width:Int,height:Int) {
@@ -146,17 +153,26 @@ class UiReviewFixesTest {
             ReflectionHelpers.callInstanceMethod<Unit>(owner.get(), "showSteeringSettings")
             val dialog = ShadowDialog.getLatestDialog()
             val buttons = views(dialog.window!!.decorView).filterIsInstance<TouchButton>().toList()
-            assertEquals(12, buttons.size)
-            assertTrue(buttons.all { it.minHeight >= owner.get().dp(76) })
+            val cells=buttons.filter { it.contentDescription?.contains("，")==true }
+            assertEquals(9,cells.size)
+            assertTrue(cells.all { it.minHeight >= owner.get().dp(56) })
             assertFalse(com.cruisetune.player.steering.SteeringSettings(app.preferences).enabled)
-            buttons.first { it.text.toString() == "双击 · 不执行" }.performClick()
+            cells.single { it.contentDescription == "播放键，双击，不执行" }.performClick()
             val choices = ShadowDialog.getLatestDialog()
             views(choices.window!!.decorView).filterIsInstance<TouchButton>().single { it.text == "下一首" }.performClick()
-            assertTrue(buttons.any { it.text == "双击 · 下一首" && it.contentDescription.contains("下一首") })
+            assertTrue(cells.any { it.text == "下一首" && it.contentDescription=="播放键，双击，下一首" })
             assertEquals(com.cruisetune.player.steering.SteeringAction.NEXT,
                 com.cruisetune.player.steering.SteeringSettings(app.preferences).action(com.cruisetune.player.steering.SteeringKey.CENTER, com.cruisetune.player.steering.SteeringGesture.DOUBLE))
-            buttons.last().performClick()
-            assertFalse(buttons.any { it.text == "双击 · 下一首" })
+            val reset=buttons.single { it.text=="恢复默认按键动作" }
+            reset.performClick()
+            val prompt=ShadowDialog.getLatestDialog() as AlertDialog
+            prompt.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(cells.any { it.contentDescription=="播放键，双击，下一首" })
+            reset.performClick()
+            (ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(cells.any { it.contentDescription=="播放键，双击，不执行" })
             dialog.dismiss()
         } finally { owner.pause().stop().destroy() }
     }
@@ -412,8 +428,8 @@ class UiReviewFixesTest {
             val dialog=ShadowDialog.getLatestDialog() as AlertDialog
             views(dialog.window!!.decorView).filterIsInstance<TouchButton>().single { it.text=="显示与动效" }.performClick()
             shadowOf(Looper.getMainLooper()).idle()
-            dialog.window!!.decorView.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(420,View.MeasureSpec.EXACTLY))
-            dialog.window!!.decorView.layout(0,0,640,420)
+            val decor=dialog.window!!.decorView
+            assertTrue(decor.height>0)
             val scroll=dialog.findViewById<android.widget.ScrollView>(R.id.settings_scroll)!!
             scroll.scrollTo(0,24)
             val originalScroll=scroll.scrollY
@@ -489,8 +505,10 @@ class UiReviewFixesTest {
             views(a.window.decorView).filterIsInstance<TouchButton>().first{it.text.toString()=="来源"}.performClick()
             val dialog=ShadowDialog.getLatestDialog() as AlertDialog
             val labels=views(dialog.window!!.decorView).filterIsInstance<TouchButton>().map{it.text.toString()}
-            assertTrue(labels.indexOf("我的收藏")<labels.indexOf("添加音乐目录"))
-            assertTrue(labels.indexOf("我的收藏")<labels.indexOf("账号管理"))
+            val sourceIndex=labels.indexOfFirst { it.startsWith("我的收藏") }
+            assertTrue(sourceIndex>=0)
+            assertTrue(sourceIndex<labels.indexOfFirst { it=="添加目录" || it=="添加音乐目录" })
+            assertTrue(sourceIndex<labels.indexOf("账号管理"))
             assertFalse(labels.contains("重新网页登录"))
             views(dialog.window!!.decorView).filterIsInstance<TouchButton>().single { it.text.toString()=="移除目录" }.performClick()
             val confirmation=ShadowDialog.getLatestDialog() as AlertDialog

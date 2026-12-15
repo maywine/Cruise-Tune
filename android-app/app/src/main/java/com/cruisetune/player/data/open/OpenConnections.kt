@@ -16,15 +16,19 @@ class OpenConnections(context: Context, private val vault: CredentialVault, apiC
         override fun remove(accountId: String) { vault.remove("open:account:$accountId") }
     }
     private val httpBroker = HttpOpenBroker(brokerClient, ::profile)
-    val direct: DirectQuarkAuth by lazy {
+    private val clientConfig by lazy {
         val config = try {
             org.json.JSONObject(context.assets.open("quark_cli_client.json").bufferedReader().use { it.readText() })
         } catch (_: Exception) {
-            throw UserError("此安装包尚未配置夸克扫码授权")
+            return@lazy null
         }
+        config.takeIf { it.optString("clientId").isNotBlank() && it.optString("signKey").isNotBlank() }
+    }
+    val directConfigured: Boolean get() = clientConfig != null
+    val direct: DirectQuarkAuth by lazy {
+        val config = clientConfig ?: throw UserError("此安装包尚未配置夸克扫码授权")
         val clientId = config.optString("clientId").trim()
         val signKey = config.optString("signKey").trim()
-        if (clientId.isBlank() || signKey.isBlank()) throw UserError("此安装包尚未配置夸克扫码授权")
         val device = preferences.getString("quarkInstallId", null) ?: java.util.UUID.randomUUID().toString().also {
             check(preferences.edit().putString("quarkInstallId", it).commit()) { "设备信息保存失败" }
         }

@@ -63,8 +63,22 @@ internal object BottomClearance {
         ViewCompat.requestApplyInsets(root)
     }
 
+    fun viewport(activity: Activity, clearance: Int = selected(activity)): Int {
+        val safe = ViewCompat.getRootWindowInsets(activity.window.decorView)
+            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()) ?: Insets.NONE
+        val bounds = reservation(activity)
+        val height = bounds?.fullHeight?.takeIf { it > 0 }
+            ?: activity.window.decorView.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
+        val bottom = bounds?.fullSystemBottom ?: safe.bottom
+        val top = maxOf(bounds?.fullSystemTop ?: 0, safe.top)
+        return (height - top - maxOf(bottom, activity.dp(clearance))).coerceAtLeast(1)
+    }
+
+    fun available(activity: Activity, clearance: Int) =
+        clearance == 0 || viewport(activity, clearance) >= activity.dp(300)
+
     /** Bound the entire dialog, including its completion button, above the reserved area. */
-    fun fitDialog(dialog: AlertDialog, context: Context) {
+    fun fitDialog(dialog: AlertDialog, context: Context, panelWidthDp: Int = 640) {
         val activity = context as? Activity ?: return
         val window = dialog.window ?: return
         val content = window.findViewById<ViewGroup>(android.R.id.content) ?: return
@@ -88,14 +102,8 @@ internal object BottomClearance {
                 }
             }
         }
-        val safe = ViewCompat.getRootWindowInsets(activity.window.decorView)
-            ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()) ?: Insets.NONE
-        val reservation = reservation(context)
-        val height = reservation?.fullHeight?.takeIf { it > 0 }
-            ?: activity.window.decorView.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
-        val systemBottom = reservation?.fullSystemBottom ?: safe.bottom
-        val systemTop = maxOf(reservation?.fullSystemTop ?: 0, safe.top)
-        val viewport = (height - systemTop - maxOf(systemBottom, reserve)).coerceAtLeast(1)
+        val viewport = viewport(activity)
+        bounded.panelWidthDp = panelWidthDp
         bounded.reserved = reserve != 0
         bounded.setBackgroundColor(if (reserve == 0) Color.TRANSPARENT else Color.argb((window.attributes.dimAmount * 255).toInt().coerceIn(0, 255), 0, 0, 0))
         bounded.panel.background = if (reserve == 0) null else Design.surface(Design.panel, context.dp(28).toFloat())
@@ -189,14 +197,16 @@ internal object BottomClearance {
     }
     private class BoundedDialog(context: Context, val originalFlags: Int, val originalGravity: Int) : FrameLayout(context) {
         val panel = FrameLayout(context).apply { isClickable = true }
+        var panelWidthDp = 640
         var reserved = false
         init { addView(panel, LayoutParams(-1, -2, Gravity.CENTER)) }
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             if (!reserved) { super.onMeasure(widthMeasureSpec, heightMeasureSpec); return }
             val width = MeasureSpec.getSize(widthMeasureSpec)
             val height = MeasureSpec.getSize(heightMeasureSpec)
-            panel.measure(MeasureSpec.makeMeasureSpec(minOf(context.dp(640), (width - context.dp(32)).coerceAtLeast(1)), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec((height - context.dp(32)).coerceAtLeast(1), MeasureSpec.AT_MOST))
+            val margin = if (height < context.dp(280)) context.dp(8) else context.dp(32)
+            panel.measure(MeasureSpec.makeMeasureSpec(minOf(context.dp(panelWidthDp), (width - context.dp(32)).coerceAtLeast(1)), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec((height - margin).coerceAtLeast(1), MeasureSpec.AT_MOST))
             setMeasuredDimension(width, height)
         }
     }

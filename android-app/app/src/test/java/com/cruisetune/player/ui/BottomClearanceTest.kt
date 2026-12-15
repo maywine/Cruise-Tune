@@ -181,6 +181,43 @@ class BottomClearanceTest {
             }
         }
     }
+    @Test fun aShortWindowRejectsOversizedPresetsAndCanRecoverAnOlderSelection() {
+        RuntimeEnvironment.setQualifiers("w640dp-h360dp-land-mdpi")
+        RuntimeEnvironment.setFontScale(1.6f)
+        val owner=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+        try {
+            val a=owner.get()
+            measure(a,640,360,24)
+            ReflectionHelpers.callInstanceMethod<Unit>(a,"showBottomClearance")
+            val choices=ShadowDialog.getLatestDialog() as AlertDialog
+            val buttons=views(choices.window!!.decorView).filterIsInstance<TouchButton>()
+            assertTrue(buttons.single { it.text=="自动" }.isEnabled)
+            assertFalse(buttons.single { it.text=="特大" }.isEnabled)
+            choices.dismiss()
+            BottomClearance.select(a,136)
+            measure(a,640,360,24)
+            ReflectionHelpers.callInstanceMethod<Unit>(a,"showSettings",ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType!!,0))
+            val settings=ShadowDialog.getLatestDialog() as AlertDialog
+            val window=settings.window!!
+            assertEquals(200,window.attributes.height)
+            window.decorView.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(200,View.MeasureSpec.EXACTLY))
+            window.decorView.layout(0,0,640,200)
+            assertTrue(settings.findViewById<View>(R.id.settings_scroll)!!.height>=a.dp(48))
+            val recover=settings.getButton(AlertDialog.BUTTON_NEUTRAL)
+            val visible=Rect(0,0,recover.width,recover.height)
+            (window.decorView as ViewGroup).offsetDescendantRectToMyCoords(recover,visible)
+            assertTrue(recover.isShown && recover.isEnabled)
+            assertTrue("Reset button must fit the resized window: $visible",visible.height()>=a.dp(48) &&
+                visible.top>=0 && visible.bottom<=window.attributes.height && visible.left>=0 && visible.right<=window.decorView.width)
+            recover.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            measure(a,640,360,24)
+            assertEquals(0,BottomClearance.selected(a))
+            assertEquals(360,a.window.decorView.height)
+        } finally { owner.pause().stop().destroy() }
+    }
+
     @Test fun tallSettingsDialogReservesSpaceForCompletionButton() {
         BottomClearance.select(app,136)
         val owner=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()

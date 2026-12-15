@@ -55,20 +55,16 @@ class QuarkLoginActivity : CruiseActivity() {
     }
     private fun showQrScreen() {
         browserMode = false; web?.destroy(); web = null; root.removeAllViews()
-        root.addView(Design.label(this, "连接夸克网盘", 28f, bold = true))
-        root.addView(Design.label(this, if (intent.hasExtra(RECONNECT_ACCOUNT)) "用原夸克账号扫码，恢复已有音乐目录" else "用手机夸克 App 扫码，并确认登录", 21f, Design.secondary), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
-        val frame = FrameLayout(this)
-        qrImage = ImageView(this).apply { setBackgroundColor(Color.WHITE); contentDescription = "夸克登录二维码"; scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(dp(8), dp(8), dp(8), dp(8)) }
-        val size = minOf(resources.configuration.screenWidthDp - 60, BottomClearance.contentHeightDp(this) - 230).coerceIn(144, 280)
-        frame.addView(qrImage, FrameLayout.LayoutParams(dp(size), dp(size), Gravity.CENTER))
-        root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
-        qrStatus = Design.label(this, "正在获取二维码…", 20f, Design.accent).apply { gravity = Gravity.CENTER; maxLines = 2 }
-        root.addView(qrStatus, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-        val actions = LinearLayout(this)
-        actions.addView(TouchButton(this, "刷新").apply { textSize = 20f; setOnClickListener { startQr() } }, LinearLayout.LayoutParams(0, dp(76), 1f))
-        actions.addView(TouchButton(this, "网页登录").apply { textSize = 18f; setOnClickListener { showWebLogin() } }, LinearLayout.LayoutParams(0, dp(76), 1.5f).apply { marginStart = dp(8) })
-        actions.addView(TouchButton(this, "其他方式").apply { textSize = 18f; setOnClickListener { importSession() } }, LinearLayout.LayoutParams(0, dp(76), 1.5f).apply { marginStart = dp(8) })
-        root.addView(actions)
+        val layout=QrLoginLayout(this)
+        qrImage=layout.qr
+        qrStatus=layout.status
+        val hint=if(intent.hasExtra(RECONNECT_ACCOUNT))"用原夸克账号扫码，恢复已有音乐目录" else "用手机夸克 App 扫码，并确认登录"
+        layout.configure("夸克登录二维码",hint,listOf(
+            "刷新" to ::startQr,
+            "网页登录" to ::showWebLogin,
+            "其他方式" to ::importSession
+        ))
+        root.addView(layout,LinearLayout.LayoutParams(-1,-1))
     }
     override fun onStart() { super.onStart(); if (!browserMode && !connecting) startQr() }
     override fun onStop() { qrJob?.cancel(); qrJob = null; super.onStop() }

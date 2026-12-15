@@ -13,7 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.util.ArrayDeque
 
-data class LibraryState(val sources: List<MusicSource> = emptyList(), val tracks: List<Track> = emptyList(), val scanning: String? = null, val scannedCount: Int = 0, val message: String? = null)
+data class LibraryState(val sources: List<MusicSource> = emptyList(), val tracks: List<Track> = emptyList(), val scanning: String? = null, val scannedCount: Int = 0, val message: String? = null, val sourcePaths: Map<String,String> = emptyMap())
 
 class LibraryRepository(private val context: Context, val database: LibraryDatabase, val vault: CredentialVault, val client: OkHttpClient, private val openConnections: com.cruisetune.player.data.open.OpenConnections,
     private val retainedTrackIds: () -> Set<String> = { emptySet() },
@@ -42,7 +42,7 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
     }
     suspend fun reload(message: String? = null) = withContext(Dispatchers.IO) {
         retentionSnapshot()?.let { database.pruneMissingTracks(it) }
-        stateMutable.value = stateMutable.value.copy(sources = database.sources(), tracks = database.tracks(), message = message)
+        stateMutable.value = stateMutable.value.copy(sources = database.sources(), tracks = database.tracks(), message = message, sourcePaths = database.sourcePaths())
     }
     suspend fun addAndScan(source: MusicSource, directoryPath: String = "", confirmedExistingId: String? = null, independent: Boolean = false,
         initialChildren: List<RemoteEntry>? = null): MusicSource = scanLock.withLock {
