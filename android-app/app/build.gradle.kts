@@ -32,6 +32,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         manifestPlaceholders["appLabel"] = "Cruise Tune"
+        manifestPlaceholders["testVersionName"] = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }

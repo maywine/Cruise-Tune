@@ -169,15 +169,15 @@ class PlaybackOrderDeviceTest {
             main {
                 for(id in listOf(R.id.player_lyrics_toggle,R.id.player_order_toggle,R.id.player_repeat_toggle,R.id.player_offline,R.id.player_previous,R.id.player_play,R.id.player_next)) {
                     val view=screen.findViewById<View>(id);val visible=Rect()
-                    assertTrue(view.getGlobalVisibleRect(visible));assertEquals(view.width,visible.width());assertEquals(view.height,visible.height())
+                    val label=view as TextView
+                    assertTrue(view.getGlobalVisibleRect(visible))
+                    assertEquals("Clipped width: ${label.text}",view.width,visible.width())
+                    assertEquals("Clipped height: ${label.text}",view.height,visible.height())
                     assertTrue(view.width>=48*view.resources.displayMetrics.density)
                     assertTrue(view.height>=48*view.resources.displayMetrics.density)
-                    if(id in listOf(R.id.player_lyrics_toggle,R.id.player_order_toggle,R.id.player_repeat_toggle,R.id.player_offline)) {
-                        val label=view as TextView
-                        assertEquals("Secondary label must fit",1,label.layout.lineCount)
-                        assertEquals("Secondary label must not be truncated",0,label.layout.getEllipsisCount(0))
-                        assertTrue(label.layout.height<=label.height-label.compoundPaddingTop-label.compoundPaddingBottom)
-                    }
+                    assertEquals("Label must fit: ${label.text}",1,label.layout.lineCount)
+                    assertEquals("Truncated: ${label.text}",0,label.layout.getEllipsisCount(0))
+                    assertTrue("Too tall: ${label.text}",label.layout.height<=label.height-label.compoundPaddingTop-label.compoundPaddingBottom)
                 }
             }
             instrument.uiAutomation.takeScreenshot()?.let { bitmap ->

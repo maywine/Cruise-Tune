@@ -28,6 +28,7 @@ import org.robolectric.util.ReflectionHelpers
 @androidx.media3.common.util.UnstableApi
 class UiReviewFixesTest {
     @Before fun isolateLayoutFromTheMediaService() {
+        org.robolectric.nativeruntime.DefaultNativeRuntimeLoader.injectAndLoad()
         val app=RuntimeEnvironment.getApplication()
         shadowOf(app).declareComponentUnbindable(android.content.ComponentName(app,com.cruisetune.player.playback.PlaybackService::class.java))
     }
@@ -49,17 +50,61 @@ class UiReviewFixesTest {
                 button.performClick()
                 val dialog=ShadowDialog.getLatestDialog()
                 val labels=views(dialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
-                assertTrue(labels.contains("音乐来源"))
+                assertTrue(labels.contains("本地音乐目录"))
+                assertTrue(labels.contains("连接夸克网盘"))
                 assertTrue(labels.contains("添加音乐目录"))
                 dialog.dismiss()
                 ReflectionHelpers.callInstanceMethod<Unit>(a,"updatePlaybackAction",ReflectionHelpers.ClassParameter.from(PlaybackAction::class.java,PlaybackAction.PLAY))
                 assertEquals("播放",button.text.toString())
-                assertEquals(24f*button.resources.displayMetrics.scaledDensity,button.textSize,.01f)
+                measure(a,w,h+24)
+                assertTrue(button.textSize<=24f*button.resources.displayMetrics.scaledDensity+1f)
+                assertEquals(0,button.layout.getEllipsisCount(0))
+                for(action in listOf(PlaybackAction.PAUSE,PlaybackAction.REPLAY,PlaybackAction.RECONNECT,PlaybackAction.LIBRARY)) {
+                    ReflectionHelpers.callInstanceMethod<Unit>(a,"updatePlaybackAction",ReflectionHelpers.ClassParameter.from(PlaybackAction::class.java,action))
+                    measure(a,w,h+24)
+                    for(id in listOf(R.id.player_previous,R.id.player_play,R.id.player_next)) {
+                        val control=a.findViewById<TextView>(id)
+                        assertEquals(1,control.layout.lineCount)
+                        assertEquals("Truncated at $w x $h: ${control.text}",0,control.layout.getEllipsisCount(0))
+                        assertTrue(control.layout.height<=control.height)
+                    }
+                }
                 ReflectionHelpers.callInstanceMethod<Unit>(a,"updatePlaybackAction",ReflectionHelpers.ClassParameter.from(PlaybackAction::class.java,PlaybackAction.ADD))
                 measure(a,w,h+24)
                 assertEquals("添加音乐",button.text.toString())
                 assertTrue(button.layout.height<=button.height-button.compoundPaddingTop-button.compoundPaddingBottom)
             } finally {activity.pause().stop().destroy()}
+        }
+    }
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun bothWelcomeChoicesFitSmallScreensAndLaunchTheirOwnActions() {
+        for((width,height,font) in listOf(Triple(640,360,1.6f),Triple(375,667,1.6f),Triple(960,540,1f))) {
+            RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-${if(width>height)"land" else "port"}-mdpi")
+            RuntimeEnvironment.setFontScale(font)
+            val owner=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+            try {
+                val activity=owner.get()
+                val selected=mutableListOf<String>()
+                val welcome=WelcomeView(activity).apply {
+                    configure(width>height,"连接夸克网盘",{ selected.add("cloud") },{ selected.add("local") })
+                }
+                activity.setContentView(welcome)
+                val available=height-102
+                welcome.measure(View.MeasureSpec.makeMeasureSpec(width-24,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(available,View.MeasureSpec.EXACTLY))
+                welcome.layout(0,0,width-24,available)
+                val buttons=views(welcome).filterIsInstance<TouchButton>()
+                assertEquals(listOf("连接夸克网盘","本地音乐目录"),buttons.map { it.text.toString() })
+                for(button in buttons) {
+                    val rect=Rect(0,0,button.width,button.height)
+                    welcome.offsetDescendantRectToMyCoords(button,rect)
+                    assertTrue("$width x $height: $rect",rect.top>=0 && rect.bottom<=available)
+                    assertTrue(rect.height()>=48)
+                    assertEquals(0,button.layout.getEllipsisCount(0))
+                    button.performClick()
+                }
+                assertEquals(listOf("cloud","local"),selected)
+            } finally { owner.pause().stop().destroy() }
         }
     }
     @Test fun defaultCloudEntryUsesWebQrEvenWhenATokenAccountExists() {
@@ -332,6 +377,15 @@ class UiReviewFixesTest {
             assertTrue(holder.row.contentDescription.toString().contains(label))
             if(label!="正在播放")assertFalse(holder.row.contentDescription.toString().contains("正在播放"))
             assertTrue(holder.row.isSelected)
+            assertEquals(Design.accent,holder.title.currentTextColor)
+            assertEquals(View.VISIBLE,holder.stripe.visibility)
+            assertEquals(View.VISIBLE,holder.icon.visibility)
+            assertNotNull(holder.icon.drawable)
+            adapter.updatePlayback(null,label)
+            adapter.onBindViewHolder(holder,0)
+            assertEquals(View.GONE,holder.icon.visibility)
+            assertEquals(View.VISIBLE,holder.number.visibility)
+            assertEquals(Design.text,holder.title.currentTextColor)
         }
     }
     @Test fun confirmedMissingCloudSongIsMarkedWithoutChangingTheQueue() {
@@ -356,10 +410,14 @@ class UiReviewFixesTest {
             views(a.window.decorView).filterIsInstance<TouchButton>().first{it.text.toString()=="设置"}.performClick()
             shadowOf(Looper.getMainLooper()).idle()
             val dialog=ShadowDialog.getLatestDialog() as AlertDialog
+            views(dialog.window!!.decorView).filterIsInstance<TouchButton>().single { it.text=="显示与动效" }.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
             dialog.window!!.decorView.measure(View.MeasureSpec.makeMeasureSpec(640,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(420,View.MeasureSpec.EXACTLY))
             dialog.window!!.decorView.layout(0,0,640,420)
             val scroll=dialog.findViewById<android.widget.ScrollView>(R.id.settings_scroll)!!
-            scroll.scrollTo(0,120);val originalScroll=scroll.scrollY
+            scroll.scrollTo(0,24)
+            val originalScroll=scroll.scrollY
+            assertTrue(originalScroll>0)
             val day=views(dialog.window!!.decorView).filterIsInstance<CalmSwitch>().first{it.text.toString()=="日间模式"}
             day.isChecked=true;shadowOf(Looper.getMainLooper()).idle()
             assertTrue(dialog.isShowing);assertSame(dialog,ShadowDialog.getLatestDialog());assertTrue(Design.light)
@@ -380,12 +438,26 @@ class UiReviewFixesTest {
             val activity = controller.get()
             views(activity.window.decorView).filterIsInstance<TouchButton>().first { it.text.toString() == "设置" }.performClick()
             val dialog = ShadowDialog.getLatestDialog()
-            val controls = views(dialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
-            assertFalse(controls.any { it.contains("开机") || it == "启动" })
-            assertTrue(controls.contains("仪表媒体显示"))
-            assertTrue(controls.contains("方向盘按键"))
-            assertTrue(controls.contains("自动缓存后 3 首"))
-            assertTrue(controls.contains("启动应用后，从上次歌曲和进度继续播放。"))
+            fun labels() = views(dialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+            fun openPage(name: String) {
+                views(dialog.window!!.decorView).filterIsInstance<TouchButton>().single { it.text==name }.performClick()
+                assertFalse(labels().any { it.contains("开机") || it=="启动" })
+            }
+            fun back() {
+                (dialog as AlertDialog).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+                assertTrue(dialog.isShowing)
+                assertTrue(labels().contains("播放设置"))
+            }
+            assertFalse(labels().any { it.contains("开机") || it=="启动" })
+            openPage("车辆适配")
+            assertTrue(labels().containsAll(listOf("方向盘按键","仪表媒体显示","底部留白 · 自动")))
+            back()
+            openPage("缓存与离线")
+            assertTrue(labels().contains("自动缓存后 3 首"))
+            assertFalse(views(dialog.window!!.decorView).filterIsInstance<TouchButton>().single { it.text=="移除当前歌曲的离线下载" }.isEnabled)
+            back()
+            openPage("播放设置")
+            assertTrue(labels().contains("启动应用后，从上次歌曲和进度继续播放。"))
             val resume = views(dialog.window!!.decorView).filterIsInstance<CalmSwitch>().single { it.text.toString() == "启动时自动播放" }
             assertFalse(resume.isChecked)
             resume.isChecked = true

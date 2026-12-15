@@ -71,7 +71,8 @@ class TrackDetailsViewTest {
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun secondaryButtonsRemainReadableAndStableWithLargeText() {
         for((width,font) in listOf(403 to 1f,300 to 1f,296 to 1.6f,300 to 1.6f,312 to 1.6f)) {
-            RuntimeEnvironment.setQualifiers("mdpi");RuntimeEnvironment.setFontScale(font)
+            RuntimeEnvironment.setQualifiers(if(width==296)"w640dp-h336dp-land-mdpi" else "mdpi")
+            RuntimeEnvironment.setFontScale(font)
             val view=TrackDetailsView(RuntimeEnvironment.getApplication(),{}, {}, {})
             var original:List<android.graphics.Rect>?=null
             for((shuffled,busy) in listOf(false to false,true to false,true to true)) {

@@ -34,6 +34,19 @@ class PlayerDetailsDeviceTest {
     private val instrument=InstrumentationRegistry.getInstrumentation()
     private val app=instrument.targetContext.applicationContext as CruiseApplication
     private fun onMain(block:()->Unit)=instrument.runOnMainSync(block)
+    private fun click(text:String) {
+        val deadline=SystemClock.elapsedRealtime()+5000
+        while(SystemClock.elapsedRealtime()<deadline) {
+            val button=instrument.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+                ?.firstOrNull { it.text?.toString()==text && it.isClickable && it.isEnabled }
+            if(button?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)==true) {
+                instrument.waitForIdleSync()
+                return
+            }
+            SystemClock.sleep(60)
+        }
+        fail("Missing action: $text")
+    }
     private fun capture(name:String) {
         instrument.waitForIdleSync();SystemClock.sleep(100)
         val bitmap=instrument.uiAutomation.takeScreenshot() ?: return
@@ -77,6 +90,9 @@ class PlayerDetailsDeviceTest {
         val factory:(SourceKind,String)->MusicProvider={_,_->provider}
         factoryField.set(app.library,factory)
         val previousLyrics=app.preferences.getBoolean("showLyrics",false)
+        val asked=app.preferences.contains("notificationAsked")
+        val previousAsked=app.preferences.getBoolean("notificationAsked",false)
+        app.preferences.edit().putBoolean("notificationAsked",true).commit()
         var previousRequirements:Requirements?=null
         onMain {
             previousRequirements=app.media.downloadManager.requirements
@@ -189,11 +205,28 @@ class PlayerDetailsDeviceTest {
             assertTrue(app.media.isComplete(remote))
             capture("details-offline.png")
             onMain { assertFalse(c.playWhenReady);assertEquals(remote.id,c.currentMediaItem!!.mediaId) }
+            click("设置")
+            click("缓存与离线")
+            click("移除当前歌曲的离线下载")
+            play(local)
+            click("移除")
+            assertNotNull(app.offlineIndex.getDownload(remote.cacheKey))
+            play(remote)
+            onMain { c.pause() }
+            click("移除当前歌曲的离线下载")
+            click("移除")
+            await("Removal must finish for the confirmed track") {
+                activity.findViewById<TextView>(R.id.player_offline).text=="保留离线"
+            }
+            assertNull(app.offlineIndex.getDownload(remote.cacheKey))
+            assertTrue(audio.exists())
         } finally {
             onMain { controller?.release();activity.finish();app.media.removeOffline(remote);previousRequirements?.let { app.media.downloadManager.requirements=it } }
             runBlocking { app.library.removeSources(setOf(localSource.id,remoteSource.id),PlaybackSnapshot()) }
             factoryField.set(app.library,previousFactory)
-            app.preferences.edit().putBoolean("showLyrics",previousLyrics).commit()
+            app.preferences.edit().putBoolean("showLyrics",previousLyrics).apply {
+                if(asked)putBoolean("notificationAsked",previousAsked)else remove("notificationAsked")
+            }.commit()
             lrc.delete();audio.delete()
         }
     }

@@ -59,6 +59,10 @@ class LibraryActionsDeviceTest {
         check(app.database.sources().isEmpty() && app.database.restore().entries.isEmpty()) { "Use an empty test library and queue" }
         val source = MusicSource("device-sort-fixture", SourceKind.LOCAL, "排序测试目录", "test-only")
         val other = MusicSource("device-other-fixture", SourceKind.LOCAL, "保留测试目录", "test-only-other")
+        val emptySource=MusicSource("empty-folder",SourceKind.LOCAL,"空目录","empty-tree")
+        val asked=app.preferences.contains("notificationAsked")
+        val originalAsked=app.preferences.getBoolean("notificationAsked",false)
+        app.preferences.edit().putBoolean("notificationAsked",true).commit()
         val file = File(app.filesDir, "device-sort-fixture.wav")
         val samples = 8000 * 60
         file.writeBytes(ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -72,6 +76,7 @@ class LibraryActionsDeviceTest {
         }
         app.database.saveSource(source); app.database.replaceScan(source.id, tracks)
         app.database.saveSource(other)
+        app.database.saveSource(emptySource)
         val retained = tracks[0].copy(id="device-retained",sourceId=other.id)
         app.database.replaceScan(other.id, listOf(retained))
         app.preferences.edit().putString(TrackSort.PREFERENCE, TrackSort.TITLE_ASC.name).commit()
@@ -90,6 +95,14 @@ class LibraryActionsDeviceTest {
                 onMain { result = c.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args) }
                 assertEquals(0, result.get(10, TimeUnit.SECONDS).resultCode)
             }
+            val playButton=activity.findViewById<android.widget.TextView>(R.id.player_play)
+            click("队列")
+            click("队列为空 · 去曲库选歌")
+            click("来源")
+            click("空目录")
+            await("An empty source should lead to the full library") { playButton.text=="全部音乐" }
+            onMain { playButton.performClick() }
+            await("Restoring all songs should enable playback") { playButton.text=="播放" }
             click("排序"); click("歌曲名称降序")
             onMain { activity.findViewById<android.view.View>(R.id.player_play).performClick() }
             await("An empty queue should start at the first displayed track") { c.currentMediaItem?.mediaId == "device-song-10" && c.playbackState == Player.STATE_READY }
@@ -118,6 +131,15 @@ class LibraryActionsDeviceTest {
             command(PlaybackService.SORT_QUEUE, Bundle().apply { putString("sort", TrackSort.TITLE_ASC.name) })
             onMain { assertEquals("device-song-2",c.currentMediaItem!!.mediaId); assertTrue(c.currentPosition >= 12000); assertTrue(c.playWhenReady); c.pause() }
             await("Sorted queue should be saved") { app.database.restore().entries.firstOrNull()?.track?.id == "device-song-1" }
+            onMain {
+                c.repeatMode=Player.REPEAT_MODE_OFF
+                c.seekTo(c.mediaItemCount-1,59400)
+                c.play()
+            }
+            await("The end of the queue must offer replay") { c.playbackState==Player.STATE_ENDED && playButton.text=="重播" }
+            onMain { playButton.performClick() }
+            await("One tap should restart the last song") { c.isPlaying && c.currentPosition<5000 && c.currentMediaItemIndex==c.mediaItemCount-1 }
+            onMain { c.pause() }
             click("来源"); click("移除目录：排序测试目录"); click("取消")
             assertNotNull(app.database.sources().find { it.id == source.id })
             click("来源"); click("移除目录：排序测试目录"); click("移除")
@@ -127,7 +149,10 @@ class LibraryActionsDeviceTest {
             assertTrue(app.database.restore().entries.isEmpty())
         } finally {
             onMain { controller?.release(); activity.finish() }
-            runBlocking { app.library.removeSources(setOf(source.id, other.id), PlaybackSnapshot()) }
+            app.preferences.edit().apply {
+                if(asked)putBoolean("notificationAsked",originalAsked) else remove("notificationAsked")
+            }.commit()
+            runBlocking { app.library.removeSources(setOf(source.id, other.id,emptySource.id), PlaybackSnapshot()) }
             file.delete()
         }
     }

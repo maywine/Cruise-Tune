@@ -21,6 +21,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.widget.TextViewCompat
+import android.util.TypedValue
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -57,6 +59,7 @@ class MainActivity : CruiseActivity() {
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var library = LibraryState()
+    private var navigationRevision = 0L
     private var selectedSource: String? = null
     private var showingQueue = false
     private var preferQueueOnOpen = true
@@ -98,7 +101,13 @@ class MainActivity : CruiseActivity() {
     private lateinit var queueTab: TouchButton
     private lateinit var libraryTab: TouchButton
     private lateinit var listTitle: TextView
-    private lateinit var empty: TextView
+    private lateinit var empty: TouchButton
+    private lateinit var welcome: WelcomeView
+    private lateinit var playerBody: LinearLayout
+    private lateinit var footer: FrameLayout
+    private var progressDialog: AlertDialog? = null
+    private var progressTrack: Track? = null
+    private var seekTrack: Track? = null
     private var seekPreviewMs: Long? = null
     private var lastMessage: String? = null
     private var renderedTrack: String? = null
@@ -112,6 +121,13 @@ class MainActivity : CruiseActivity() {
     private data class PanelViews(val heading: TextView, val scroll: ScrollView, val content: LinearLayout)
     private val panels = java.util.WeakHashMap<AlertDialog, PanelViews>()
     private var settingsDialog: AlertDialog? = null
+    private enum class SettingsPage(val title: String) {
+        ROOT("设置"), PLAYBACK("播放设置"), STORAGE("缓存与离线"), CAR("车辆适配"), DISPLAY("显示与动效"), ABOUT("关于")
+    }
+    private var settingsPage = SettingsPage.ROOT
+    private var settingsHomeScroll = 0
+    private var updateOfflineControls: (() -> Unit)? = null
+    private val removingDownloads = mutableSetOf<String>()
     private var refreshingAppearance = false
 
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -155,7 +171,9 @@ class MainActivity : CruiseActivity() {
         onBackPressedDispatcher.addCallback(this, detailsBack)
         buildScreen()
         if (savedInstanceState?.getBoolean("settingsOpen") == true) window.decorView.post {
-            showSettings(savedInstanceState.getInt("settingsScroll"))
+            settingsHomeScroll=savedInstanceState.getInt("settingsHomeScroll")
+            val page=SettingsPage.entries.find { it.name==savedInstanceState.getString("settingsPage") }
+            showSettings(savedInstanceState.getInt("settingsScroll"),page ?: SettingsPage.ROOT)
         }
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java)))
             .setListener(object : MediaController.Listener {
@@ -216,6 +234,10 @@ class MainActivity : CruiseActivity() {
             }
         }
     }
+    private fun statusIcon()=ContextCompat.getDrawable(this,android.R.drawable.ic_dialog_info)?.mutate()?.apply {
+        setTint(Design.accent)
+        setBounds(0,0,dp(20),dp(20))
+    }
     private fun buildScreen() {
         detailsBack.isEnabled=detailsExpanded
         val config = resources.configuration
@@ -234,9 +256,8 @@ class MainActivity : CruiseActivity() {
             minHeight=dp(if(compact)56 else 44); isFocusable=true
             setOnClickListener { showPlaybackStatus() }
             contentDescription="播放状态，点按查看详情"
-            val info = ContextCompat.getDrawable(this@MainActivity,android.R.drawable.ic_dialog_info)?.mutate()
-            info?.setTint(Design.accent); info?.setBounds(0,0,dp(20),dp(20))
-            setCompoundDrawablesRelative(info,null,null,null); compoundDrawablePadding=dp(6)
+            compoundDrawablePadding=dp(6)
+            setCompoundDrawablesRelative(statusIcon(),null,null,null)
         }
         val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (compact) brand.addView(banner,LinearLayout.LayoutParams(-1,dp(headerHeight)))
@@ -252,7 +273,7 @@ class MainActivity : CruiseActivity() {
         header.addView(headerButton("设置",{ showSettings() }),LinearLayout.LayoutParams(dp(84),dp(headerHeight)).apply { marginStart=dp(8) })
         root.addView(header,LinearLayout.LayoutParams(-1,dp(headerHeight)))
 
-        val body=LinearLayout(this).apply { orientation=if(spec.landscape)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
+        playerBody=LinearLayout(this).apply { orientation=if(spec.landscape)LinearLayout.HORIZONTAL else LinearLayout.VERTICAL }
         val now=LinearLayout(this).apply { id=R.id.player_now;orientation=LinearLayout.VERTICAL;setPadding(dp(if(compact)12 else 20),dp(if(compact)8 else 20),dp(if(compact)12 else 20),dp(if(compact)8 else 16));background=Design.surface(Design.panel,dp(24).toFloat()) }
         if(!compact)now.addView(banner,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
         val info=LinearLayout(this).apply{gravity=Gravity.CENTER_VERTICAL}
@@ -270,40 +291,34 @@ class MainActivity : CruiseActivity() {
         now.addView(info)
         seek=SeekBar(this).apply{
             id=R.id.player_seek;max=10000;minimumHeight=dp(if(compact)48 else 64);contentDescription="播放进度"
-            progressTintList=ColorStateList.valueOf(Design.accent)
-            progressBackgroundTintList=ColorStateList(
-                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-                intArrayOf(Design.progressTrackDisabled, Design.progressTrack)
-            )
-            thumbTintList=ColorStateList(
-                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-                intArrayOf(Design.progressTrackDisabled, Design.accent)
-            )
-            setPadding(dp(6),0,dp(6),0)
+            styleForPlayback()
             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                override fun onStartTrackingTouch(seekBar:SeekBar){previewSeek(seekBar.progress)}
+                override fun onStartTrackingTouch(seekBar:SeekBar){seekTrack=currentTrack();previewSeek(seekBar.progress)}
                 override fun onStopTrackingTouch(seekBar:SeekBar){finishSeek(seekBar.progress)}
                 override fun onProgressChanged(seekBar:SeekBar,progress:Int,fromUser:Boolean){if(fromUser)previewSeek(progress)}
             })
         }
-        now.addView(seek,LinearLayout.LayoutParams(-1,dp(if(compact)48 else 64)))
+        val timeline=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        timeline.addView(seek,LinearLayout.LayoutParams(-1,dp(if(compact)48 else 56)))
         val times=LinearLayout(this).apply{id=R.id.player_times}
         elapsed=Design.label(this,"0:00",if(compact)16f else 18f,Design.secondary)
         // Keep the time row height stable when the unknown-duration label is longer
         // than a formatted timestamp; this prevents it from squeezing lyric content.
-        duration=Design.label(this,"时长未知",13f,Design.secondary).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;contentDescription="总时长未知"}
-        times.addView(elapsed,LinearLayout.LayoutParams(0,-2,1f));times.addView(duration,LinearLayout.LayoutParams(0,-2,1f));now.addView(times)
+        duration=Design.label(this,"时长未知",if(compact)16f else 18f,Design.secondary).apply{gravity=Gravity.END or Gravity.CENTER_VERTICAL;contentDescription="总时长未知"}
+        times.addView(elapsed,LinearLayout.LayoutParams(0,-2,1f));times.addView(duration,LinearLayout.LayoutParams(0,-2,1f));timeline.addView(times)
         details = if(spec.inlineDetails && !detailsExpanded) TrackDetailsView(this,::toggleLyrics,::keepCurrentOffline,::togglePlaybackOrder,::toggleQueueLoop).also {
             now.addView(it,LinearLayout.LayoutParams(-1,if(spec.landscape)0 else dp(240),if(spec.landscape)1f else 0f).apply {
                 topMargin=dp(8)
             })
         } else null
+        if(spec.landscape && details!=null)details?.placeTimeline(timeline)
+        else now.addView(timeline,now.indexOfChild(info)+1)
         val playbackColumn = if(spec.landscape) LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
             addView(now,LinearLayout.LayoutParams(-1,0,1f))
-            body.addView(this,LinearLayout.LayoutParams(0,-1,1f).apply{marginEnd=dp(16)})
+            playerBody.addView(this,LinearLayout.LayoutParams(0,-1,1f).apply{marginEnd=dp(16)})
         } else null
-        if(!spec.landscape)body.addView(now,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
+        if(!spec.landscape)playerBody.addView(now,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
 
         val lists=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
         val tabs=LinearLayout(this).apply{id=R.id.player_tabs}
@@ -326,54 +341,111 @@ class MainActivity : CruiseActivity() {
         submittedTracks=null
         queueFollower.bind(recycler,adapter)
         frame.addView(recycler,FrameLayout.LayoutParams(-1,-1))
-        empty=Design.label(this,"添加一个音乐目录\n喜欢的音乐，就在路上",if(compact)18f else 22f,Design.secondary).apply{gravity=Gravity.CENTER;setLineSpacing(dp(6).toFloat(),1f);setOnClickListener{showSources()};isFocusable=true;contentDescription="尚无音乐，点击添加来源"}
-        frame.addView(empty,FrameLayout.LayoutParams(-1,-1))
+        empty=TouchButton(this,"添加音乐目录").apply {
+            textSize=if(compact)18f else 22f
+            setOnClickListener {
+                when {
+                    showingQueue && library.tracks.any { selectedSource==null || it.sourceId==selectedSource } -> showList(false)
+                    library.tracks.isNotEmpty() -> showAllMusic()
+                    library.scanning == null -> showAddSource()
+                }
+            }
+        }
+        frame.addView(empty,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
         if(detailsExpanded) {
             lists.background=Design.surface(Design.panel,dp(24).toFloat());lists.setPadding(dp(12),if(config.fontScale>1.3f)dp(6) else dp(12),dp(12),if(config.fontScale>1.3f)0 else dp(12))
             details=TrackDetailsView(this,::toggleLyrics,::keepCurrentOffline,::togglePlaybackOrder,::toggleQueueLoop).also { lists.addView(it,LinearLayout.LayoutParams(-1,0,1f)) }
         } else lists.addView(frame,LinearLayout.LayoutParams(-1,0,1f))
-        body.addView(lists,if(spec.landscape)LinearLayout.LayoutParams(0,-1,1.15f)else LinearLayout.LayoutParams(-1,0,1f))
-        root.addView(body,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(if(config.fontScale>1.3f && detailsExpanded)7 else 8)})
+        playerBody.addView(lists,if(spec.landscape)LinearLayout.LayoutParams(0,-1,1.15f)else LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(playerBody,LinearLayout.LayoutParams(-1,0,1f).apply{topMargin=dp(if(config.fontScale>1.3f && detailsExpanded)7 else 8)})
 
-        val footer=FrameLayout(this).apply{id=R.id.player_footer;setPadding(0,dp(8),0,0)}
-        val row=(if(spec.landscape)LinearLayout(this)else BoundedControlRow(this,480)).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
-        fun addFooter(button:TouchButton){button.minHeight=dp(76);button.setPadding(dp(8),0,dp(8),0);row.addView(button,LinearLayout.LayoutParams(0,dp(76),1f).apply{if(row.childCount>0)marginStart=dp(8)})}
+        footer=FrameLayout(this).apply{id=R.id.player_footer;setPadding(0,dp(8),0,0)}
+        val row=(if(spec.landscape)LinearLayout(this)else BoundedControlRow(this,480)).apply{orientation=LinearLayout.HORIZONTAL;isBaselineAligned=false;gravity=Gravity.CENTER_VERTICAL}
+        fun addFooter(button:TouchButton) {
+            button.minHeight=dp(76)
+            button.setPadding(dp(4),0,dp(4),0)
+            button.maxLines=1
+            val maxSp=if(button==play)24 else if(compact)18 else 22
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(button,11,maxSp,1,TypedValue.COMPLEX_UNIT_SP)
+            row.addView(button,LinearLayout.LayoutParams(0,dp(76),1f).apply {
+                if(row.childCount>0)marginStart=dp(8)
+            })
+        }
         previous=TouchButton(this,"上一首").apply{id=R.id.player_previous;textSize=if(compact)18f else 22f;setOnClickListener{controller?.let{if(it.hasPreviousMediaItem())it.seekToPreviousMediaItem()else it.seekTo(0)}}}
         next=TouchButton(this,"下一首").apply{id=R.id.player_next;textSize=if(compact)18f else 22f;setOnClickListener{controller?.seekToNextMediaItem()}}
-        play=TouchButton(this,if(library.tracks.isEmpty())PlaybackAction.ADD.label else PlaybackAction.PLAY.label,true).apply{id=R.id.player_play;setOnClickListener{
-            val c=controller
-            if(c==null){if(library.tracks.isEmpty())showSources();return@setOnClickListener}
-            if(c.playerError != null) {
-                if(c.sessionExtras.getBoolean("needsLogin")) reconnectCurrentSource()
-                else { showList(true); command(PlaybackService.RETRY); askNotificationPermission() }
-            }
-            else if(c.isPlaying||c.playWhenReady)c.pause()
-            else if(c.mediaItemCount>0){showList(true);if(c.playbackState==Player.STATE_ENDED)c.seekTo(0);c.prepare();c.play();askNotificationPermission()}
-            else if(library.tracks.isEmpty())showSources()
-            else libraryTracks().firstOrNull()?.let{showList(true);command(PlaybackService.PLAY_TRACK,Bundle().apply{putString("trackId",it.id);selectedSource?.let{source->putString("sourceId",source)}});askNotificationPermission()}
-        }}
+        play=TouchButton(this,"播放",true).apply {
+            id=R.id.player_play
+            setOnClickListener { performPlaybackAction() }
+        }
         updatePlaybackAction(if(library.tracks.isEmpty())PlaybackAction.ADD else PlaybackAction.PLAY)
         addFooter(previous);addFooter(play);addFooter(next)
         footer.addView(row,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
         if(spec.landscape)playbackColumn!!.addView(footer,LinearLayout.LayoutParams(-1,-2))
         else root.addView(footer,LinearLayout.LayoutParams(-1,-2))
+        welcome=WelcomeView(this).apply {
+            configure(spec.landscape,cloudActionLabel(),::openCloudSource) { localDirectory.launch(null) }
+        }
+        root.addView(welcome,LinearLayout.LayoutParams(-1,0,1f).apply { topMargin=dp(8) })
+        welcome.visibility=View.GONE
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
     }
+    private fun showAllMusic() {
+        selectedSource=null
+        if(detailsExpanded)setDetailsExpanded(false)
+        showList(false)
+    }
+    private fun playbackAction(): PlaybackAction {
+        val c=controller
+        val noQueue=(c?.mediaItemCount ?: 0)==0
+        val filter=selectedSource
+        return PlaybackAction.choose(c?.playerError!=null,c?.sessionExtras?.getBoolean("needsLogin")==true,
+            !noQueue && c?.playWhenReady==true,noQueue && library.tracks.isEmpty(),!noQueue && (c?.currentPosition ?: 0)>0,
+            ended=!noQueue && c?.playbackState==Player.STATE_ENDED,
+            emptySelection=noQueue && filter!=null && library.tracks.isNotEmpty() && library.tracks.none { it.sourceId==filter },
+            scanning=library.scanning!=null)
+    }
+    private fun performPlaybackAction() {
+        val c=controller
+        when(val action=playbackAction()) {
+            PlaybackAction.RECONNECT -> reconnectCurrentSource()
+            PlaybackAction.RETRY -> { showList(true);command(PlaybackService.RETRY);askNotificationPermission() }
+            PlaybackAction.PAUSE -> c?.pause()
+            PlaybackAction.ADD -> showAddSource()
+            PlaybackAction.LIBRARY -> showAllMusic()
+            PlaybackAction.SCANNING -> Unit
+            PlaybackAction.PLAY, PlaybackAction.RESUME, PlaybackAction.REPLAY -> {
+                if(c==null) { toast("播放器正在连接，请稍后重试");return }
+                if(c.mediaItemCount>0) {
+                    showList(true)
+                    if(action==PlaybackAction.REPLAY)c.seekTo(0)
+                    c.prepare()
+                    c.play()
+                } else {
+                    val track=libraryTracks().firstOrNull() ?: return
+                    showList(true)
+                    command(PlaybackService.PLAY_TRACK,Bundle().apply {
+                        putString("trackId",track.id)
+                        selectedSource?.let { putString("sourceId",it) }
+                    })
+                }
+                askNotificationPermission()
+            }
+        }
+    }
     private fun updatePlaybackAction(action:PlaybackAction) {
+        play.isEnabled=action!=PlaybackAction.SCANNING
         play.updateText(action.label)
         play.contentDescription=action.description
-        val config=resources.configuration
-        val compact=PlayerLayoutSpec.forWindow(config.screenWidthDp,BottomClearance.contentHeightDp(this),config.fontScale).compact
-        // The four-character empty-state label wraps on narrow player panels.
-        play.textSize=if(action==PlaybackAction.ADD && compact) { if(config.fontScale>1.3f)16f else 18f } else 24f
     }
     private fun showList(queue: Boolean) {
         // An explicit tab/source/play action wins over delayed queue restoration.
+        navigationRevision++
         preferQueueOnOpen = false
         showingQueue = queue
         if (isDestroyed) return
         renderList()
+        updatePlaybackAction(playbackAction())
         if (queue) queueFollower.revealCurrent()
     }
     private fun onQueueChanged(itemCount: Int) {
@@ -420,13 +492,23 @@ class MainActivity : CruiseActivity() {
         else if(listAdapter.currentList==tracks)committed()
         adapter.updatePlayback(c?.currentMediaItem?.mediaId, playbackLabel(c))
         empty.visibility = if (tracks.isEmpty()) View.VISIBLE else View.GONE
-        empty.text = if (showingQueue) "队列还是空的\n从我的曲库选一首音乐" else "添加一个音乐目录\n喜欢的音乐，就在路上"
-        listTitle.text = if (library.scanning != null) "正在读取目录 · ${library.scannedCount} 首" else "${if (showingQueue) "接下来播放" else library.sources.find { it.id == selectedSource }?.title ?: "全部音乐"} · ${tracks.size} 首"
+        val scanning=library.scanning!=null
+        empty.isEnabled=!scanning || library.tracks.isNotEmpty()
+        empty.text=when {
+            showingQueue && library.tracks.isNotEmpty() -> "队列为空 · 去曲库选歌"
+            library.tracks.isNotEmpty() -> "目录为空 · 查看全部音乐"
+            scanning -> "正在读取目录 · ${library.scannedCount} 首"
+            else -> "添加音乐目录"
+        }
+        if(scanning) {
+            listTitle.text="正在读取目录 · ${library.scannedCount} 首"
+            listTitle.contentDescription=listTitle.text
+        }
         if (library.scanning == null) {
             val name = if(showingQueue) "队列" else library.sources.find { it.id == selectedSource }?.title ?: "曲库"
             val repeatMode = pendingRepeatMode ?: c?.repeatMode ?: Player.REPEAT_MODE_OFF
             listTitle.text = "$name · ${tracks.size} 首"
-            listTitle.contentDescription = "${PlaybackModes.label(repeatMode)}，$name，${tracks.size} 首"
+            listTitle.contentDescription = "${PlaybackModes.description(c?.sessionExtras?.getBoolean("shuffled")==true,repeatMode)}，$name，${tracks.size} 首"
         }
     }
     private fun trackSort() = TrackSort.fromPreference(app.preferences.getString(TrackSort.PREFERENCE, null))
@@ -462,9 +544,21 @@ class MainActivity : CruiseActivity() {
     private fun renderPlayer() {
         if (!::title.isInitialized) return
         val c = controller ?: return
+        val onboarding=c.mediaItemCount==0 && library.sources.isEmpty() && library.tracks.isEmpty() && library.scanning==null && !detailsExpanded
+        if(onboarding)welcome.updateCloudLabel(cloudActionLabel())
+        welcome.visibility=if(onboarding)View.VISIBLE else View.GONE
+        playerBody.visibility=if(onboarding)View.GONE else View.VISIBLE
+        footer.visibility=playerBody.visibility
+        if(banner.isClickable==onboarding) {
+            banner.isClickable=!onboarding
+            banner.isFocusable=!onboarding
+            val icon=if(onboarding)null else statusIcon()
+            banner.setCompoundDrawablesRelative(icon,null,null,null)
+        }
         val item = c.currentMediaItem
         val id = item?.mediaId
         val track = currentTrack()
+        if(progressDialog!=null && progressTrack!=track)progressDialog?.dismiss()
         val metadata = currentMetadata()
         title.updateText(item?.mediaMetadata?.title ?: "让旅途有音乐")
         cacheTrack.value = track
@@ -503,20 +597,21 @@ class MainActivity : CruiseActivity() {
             }
         }
         renderProgress()
-        val playAction = PlaybackAction.choose(c.playerError != null, c.sessionExtras.getBoolean("needsLogin"), c.playWhenReady,
-            c.mediaItemCount == 0 && library.tracks.isEmpty(), c.currentPosition > 0)
-        updatePlaybackAction(playAction)
+        updatePlaybackAction(playbackAction())
         previous.isEnabled = c.mediaItemCount > 0
         next.isEnabled = c.hasNextMediaItem()
         banner.updateText(c.sessionExtras.getString("recoveryStatus") ?: c.sessionExtras.getString("error") ?: when {
             c.playerError != null -> readableError(c.playerError?.cause ?: c.playerError!!)
             c.playWhenReady && c.playbackState == Player.STATE_BUFFERING -> "正在缓冲"
             c.isPlaying -> "正在播放"
+            item != null && c.playbackState == Player.STATE_ENDED -> "播放结束"
+            onboarding -> "Cruise Tune"
             item != null -> "继续上次播放 · ${time(c.currentPosition)}"
             else -> "继续你的旅程"
         })
-        banner.contentDescription = "播放状态：${banner.text}，点按查看完整详情"
+        banner.contentDescription = if(onboarding)banner.text else "播放状态：${banner.text}，点按查看完整详情"
         renderDetails()
+        updateOfflineControls?.invoke()
         adapter.updatePlayback(id, playbackLabel(c))
     }
     private fun renderDetails() {
@@ -601,18 +696,22 @@ class MainActivity : CruiseActivity() {
         if(detailsExpanded==expanded)return
         if(expanded)listPositionBeforeDetails=recycler.layoutManager?.onSaveInstanceState()
         else pendingListPosition=listPositionBeforeDetails
-        detailsExpanded=expanded;seekPreviewMs=null
+        navigationRevision++
+        detailsExpanded=expanded;seekPreviewMs=null;seekTrack=null
         buildScreen();renderList();renderPlayer()
     }
     private fun displayedPosition(): Long = seekPreviewMs ?: controller?.currentPosition ?: 0
     private fun previewSeek(progress: Int) {
+        if(seekTrack==null)seekTrack=currentTrack()
+        if(seekTrack!=currentTrack())return
         seekPreviewMs=knownDuration()*progress/10000
         renderProgress()
     }
     private fun finishSeek(progress: Int) {
         val total=knownDuration()
         seekPreviewMs=null
-        if(total>0)controller?.seekTo(total*progress/10000)
+        if(total>0 && seekTrack!=null && seekTrack==currentTrack())controller?.seekTo(total*progress/10000)
+        seekTrack=null
         renderPlayer()
     }
     private fun renderProgress() {
@@ -642,7 +741,51 @@ class MainActivity : CruiseActivity() {
     private fun showPlaybackStatus() {
         val (dialog, content) = panel("播放状态")
         paragraph(content, banner.text.toString())
-        controller?.let { paragraph(content,"播放顺序：${PlaybackModes.label(it.repeatMode)}") }
+        controller?.let { c ->
+            paragraph(content,PlaybackModes.description(c.sessionExtras.getBoolean("shuffled"),pendingRepeatMode ?: c.repeatMode))
+            currentTrack()?.let { track ->
+                section(content,track.title)
+                action(content,"调整播放进度") {
+                    dialog.dismiss()
+                    if(currentTrack()==track)showProgressDialog(track) else toast("歌曲已切换，请重新打开播放状态")
+                }.isEnabled=knownDuration()>0
+                action(content,"重试当前歌曲") {
+                    dialog.dismiss()
+                    if(currentTrack()==track)command(PlaybackService.RETRY) else toast("歌曲已切换，请重新打开播放状态")
+                }
+            }
+        }
+        showPanel(dialog)
+    }
+    private fun showProgressDialog(track: Track) {
+        val total=knownDuration()
+        if(total<=0)return
+        val (dialog,content)=panel("播放进度")
+        progressDialog=dialog
+        progressTrack=track
+        dialog.setOnDismissListener {
+            if(progressDialog===dialog) { progressDialog=null;progressTrack=null }
+        }
+        paragraph(content,track.title)
+        val position=controller?.currentPosition ?: 0
+        val label=Design.label(this,time(position),24f)
+        content.addView(label)
+        val slider=SeekBar(this).apply {
+            styleForPlayback()
+            contentDescription="调整播放进度"
+            max=10000
+            progress=(position*max/total).toInt().coerceIn(0,max)
+            setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar) {
+                    if(progressDialog===dialog && track==currentTrack())controller?.seekTo(knownDuration()*seekBar.progress/max)
+                }
+                override fun onProgressChanged(seekBar: SeekBar,value: Int,fromUser: Boolean) {
+                    label.text=time(total*value/max)
+                }
+            })
+        }
+        content.addView(slider,LinearLayout.LayoutParams(-1,dp(76)))
         showPanel(dialog)
     }
     private fun showRepeatModePicker() {
@@ -653,6 +796,7 @@ class MainActivity : CruiseActivity() {
         ?: currentTrack()?.durationMs?.takeIf { it > 0 } ?: 0
     private fun playbackLabel(c: Player?): String = when {
         c?.playerError != null -> "播放失败"
+        c?.playbackState == Player.STATE_ENDED -> "播放结束"
         c?.isPlaying == true -> "正在播放"
         c?.playWhenReady == true && c.playbackState == Player.STATE_BUFFERING -> "正在缓冲"
         else -> "已暂停"
@@ -671,7 +815,7 @@ class MainActivity : CruiseActivity() {
             app.media.keepOffline(track);pendingOffline=track.cacheKey;renderDetails();askNotificationPermission();toast("已加入离线下载")
             lifecycleScope.launch {
                 delay(5000)
-                if(pendingOffline==track.cacheKey) { pendingOffline=null;renderDetails() }
+                if(pendingOffline==track.cacheKey) { pendingOffline=null;renderDetails();updateOfflineControls?.invoke() }
             }
         } catch (e: Exception) { pendingOffline=null;renderDetails();toast(readableError(e)) }
     }
@@ -721,13 +865,13 @@ class MainActivity : CruiseActivity() {
             command(PlaybackService.REMOVE_SOURCE,Bundle().apply { putString("sourceId",source.id) })
         }
     }
+    private fun cloudActionLabel() = if(app.preferences.contains("quarkAccount")) "夸克网盘目录" else "连接夸克网盘"
+    private fun openCloudSource() {
+        if(app.preferences.contains("quarkAccount"))showQuarkFolders() else launchWebLogin(null)
+    }
     private fun showAddSource() {
         val (dialog, content)=panel("添加音乐目录")
-        action(content,if(app.preferences.contains("quarkAccount")) "夸克网盘目录" else "连接夸克网盘") {
-            dialog.dismiss()
-            if(app.preferences.contains("quarkAccount"))showQuarkFolders()
-            else launchWebLogin(null)
-        }
+        action(content,cloudActionLabel()) { dialog.dismiss();openCloudSource() }
         action(content,"本地音乐目录") { dialog.dismiss();localDirectory.launch(null) }
         showPanel(dialog)
     }
@@ -862,10 +1006,11 @@ class MainActivity : CruiseActivity() {
     private fun registerQuarkDirectory(source: MusicSource, path: String, confirmedExistingId: String? = null,
         independent: Boolean = false, initialChildren: List<RemoteEntry>? = null) {
         fun submit(existing: String? = null, asIndependent: Boolean = independent) {
+            val revision=++navigationRevision
             app.scope.launch {
                 try {
                     val registered = app.library.addAndScan(source, path, existing, asIndependent, initialChildren)
-                    if (!isDestroyed) { selectedSource = registered.id; showList(false) }
+                    if (!isDestroyed && revision==navigationRevision) { selectedSource = registered.id; showList(false) }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { if (!isDestroyed) toast(readableError(e)) }
             }
@@ -948,60 +1093,132 @@ class MainActivity : CruiseActivity() {
             catch (e: Exception) { result.text = (lines + readableError(e)).joinToString("\n\n") }
         }
     }
-    private fun showSettings(scrollY: Int = 0) {
+    private fun showSettings(scrollY: Int = 0) = showSettings(scrollY,SettingsPage.ROOT)
+    private fun showSettings(scrollY: Int, page: SettingsPage) {
         settingsDialog?.takeIf { it.isShowing }?.let { return }
-        val (dialog,content)=panel("设置")
+        val (dialog,content)=panel(page.title)
         settingsDialog=dialog
+        settingsPage=page
         populateSettings(dialog,content)
-        dialog.setOnDismissListener { if(settingsDialog===dialog)settingsDialog=null }
+        dialog.setOnDismissListener {
+            if(settingsDialog===dialog) { settingsDialog=null;updateOfflineControls=null }
+        }
         showPanel(dialog)
+        val back=object: OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if(settingsPage==SettingsPage.ROOT)dialog.dismiss()
+                else changeSettingsPage(dialog,SettingsPage.ROOT)
+            }
+        }
+        dialog.onBackPressedDispatcher.addCallback(dialog,back)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).apply {
+            text=if(page==SettingsPage.ROOT)"完成" else "返回"
+            setOnClickListener { back.handleOnBackPressed() }
+        }
         panels[dialog]?.scroll?.apply { id=R.id.settings_scroll;post { scrollTo(0,scrollY) } }
     }
+    private fun changeSettingsPage(dialog: AlertDialog,page: SettingsPage) {
+        val views=panels[dialog] ?: return
+        if(settingsPage==SettingsPage.ROOT)settingsHomeScroll=views.scroll.scrollY
+        settingsPage=page
+        views.heading.text=page.title
+        views.content.removeAllViews()
+        populateSettings(dialog,views.content)
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text=if(page==SettingsPage.ROOT)"完成" else "返回"
+        views.scroll.post { views.scroll.scrollTo(0,if(page==SettingsPage.ROOT)settingsHomeScroll else 0) }
+        ViewCompat.setAccessibilityPaneTitle(views.content,page.title)
+    }
     private fun populateSettings(dialog: AlertDialog, content: LinearLayout) {
-        section(content,"播放")
-        action(content,"封面与歌词") { dialog.dismiss();showTrackDetails() }
-        toggle(content, "启动时自动播放", "resumeOnOpen", false)
-        paragraph(content, "启动应用后，从上次歌曲和进度继续播放。")
-        paragraph(content, "熄屏时自动暂停并保存进度，亮屏后点击继续播放。")
-        section(content,"车辆")
-        action(content, "方向盘按键") { dialog.dismiss(); showSteeringSettings() }
-        action(content, "仪表媒体显示") { dialog.dismiss(); showDashboardSettings() }
-        section(content,"缓存与离线")
-        toggle(content, "自动缓存后 3 首", "prefetchNextTracks", true)
-        paragraph(content, "按播放顺序缓存后 3 首完整歌曲，所有网络均可使用；网络中断后持续重试。")
-        controller?.sessionExtras?.getString("prefetchStatus")?.let { paragraph(content, it) }
-        action(content, "保留当前歌曲离线") { keepCurrentOffline() }
-        action(content, "移除当前歌曲的离线下载", destructive=true) { currentTrack()?.let { app.media.removeOffline(it); toast("已移除离线保留，播放位置继续保存") } }
-        action(content, "重试当前歌曲") { command(PlaybackService.RETRY); dialog.dismiss() }
-        action(content, "调整播放进度") {
-            val total = controller?.duration?.takeIf { it > 0 } ?: return@action
-            val (progressDialog, progressContent) = panel("播放进度")
-            val label = Design.label(this, time(controller?.currentPosition ?: 0), 24f)
-            progressContent.addView(label)
-            val slider = SeekBar(this).apply {
-                max = 10000; minimumHeight = dp(76); progress = (((controller?.currentPosition ?: 0) * 10000) / total).toInt().coerceIn(0, 10000)
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-                    override fun onStopTrackingTouch(seekBar: SeekBar) { controller?.seekTo(total * seekBar.progress / 10000) }
-                    override fun onProgressChanged(seekBar: SeekBar, value: Int, fromUser: Boolean) { label.text = time(total * value / 10000) }
-                })
+        updateOfflineControls=null
+        when(settingsPage) {
+            SettingsPage.ROOT -> {
+                val columns=if(resources.configuration.screenWidthDp>=560 && resources.configuration.fontScale<=1.3f)2 else 1
+                SettingsPage.entries.filter { it!=SettingsPage.ROOT }.chunked(columns).forEach { pages ->
+                    val row=LinearLayout(this)
+                    pages.forEachIndexed { index,page ->
+                        val button=TouchButton(this,page.title).apply { setOnClickListener { changeSettingsPage(dialog,page) } }
+                        row.addView(button,LinearLayout.LayoutParams(0,-2,1f).apply { if(index>0)marginStart=dp(12) })
+                    }
+                    content.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12) })
+                }
             }
-            progressContent.addView(slider); showPanel(progressDialog)
+            SettingsPage.PLAYBACK -> {
+                toggle(content,"启动时自动播放","resumeOnOpen",false)
+                paragraph(content,"启动应用后，从上次歌曲和进度继续播放。")
+                paragraph(content,"熄屏时自动暂停并保存进度，亮屏后点击继续播放。")
+                action(content,"封面与歌词") { dialog.dismiss();showTrackDetails() }
+            }
+            SettingsPage.CAR -> {
+                action(content,"方向盘按键") { showSteeringSettings() }
+                action(content,"仪表媒体显示") { showDashboardSettings() }
+                action(content,"底部留白 · ${BottomClearance.label(this)}") { showBottomClearance() }
+            }
+            SettingsPage.STORAGE -> populateStorageSettings(content)
+            SettingsPage.DISPLAY -> {
+                toggle(content,"日间模式","dayMode",false)
+                toggle(content,"提高对比度","highContrast",false)
+                toggle(content,"减少动态效果","reduceMotion",false)
+                toggle(content,"减少透明效果","reduceTransparency",false)
+            }
+            SettingsPage.ABOUT -> {
+                paragraph(content,"Cruise Tune ${packageManager.getPackageInfo(packageName,0).versionName}")
+                action(content,"设备信息") { showDeviceInfo() }
+                action(content,"开源许可") {
+                    val (licenses,body)=panel("开源许可")
+                    paragraph(body,assets.open("third_party_notices.txt").bufferedReader().use { it.readText() })
+                    showPanel(licenses)
+                }
+            }
         }
-        paragraph(content, "流式缓存按存储空间自动设限，最多 2 GiB。已保留的离线音乐单独存放。")
-        action(content, "清理流式缓存") { lifecycleScope.launch { withContext(Dispatchers.IO) { app.media.clearStreaming() }; toast("流式缓存已清理，离线音乐和进度已保留") } }
-        section(content,"显示与动效")
-        action(content, "底部留白 · ${BottomClearance.label(this)}") { dialog.dismiss(); showBottomClearance() }
-        toggle(content, "减少动态效果", "reduceMotion", false)
-        toggle(content, "日间模式", "dayMode", false)
-        toggle(content, "提高对比度", "highContrast", false)
-        toggle(content, "减少透明效果", "reduceTransparency", false)
-        section(content,"关于")
-        action(content, "设备信息") { showDeviceInfo() }
-        action(content, "开源许可") {
-            val (licenses, body) = panel("开源许可")
-            paragraph(body, assets.open("third_party_notices.txt").bufferedReader().use { it.readText() })
-            showPanel(licenses)
+    }
+    private fun populateStorageSettings(content: LinearLayout) {
+        val song=Design.label(this,"",20f,Design.accent,true)
+        content.addView(song)
+        val keep=action(content,"保留当前歌曲离线") { keepCurrentOffline();updateOfflineControls?.invoke() }
+        val remove=action(content,"移除当前歌曲的离线下载",destructive=true) {
+            currentTrack()?.let { confirmOfflineRemoval(it) }
+        }
+        updateOfflineControls={
+            val track=currentTrack()
+            val state=cacheStatus.takeIf { track!=null && it.key==track.cacheKey }
+            val busy=track!=null && (track.cacheKey==pendingOffline || track.cacheKey in removingDownloads)
+            song.updateText(if(track==null)"尚未选择歌曲" else "${track.title} · ${state?.text ?: "正在检查缓存"}")
+            keep.isEnabled=!busy && state?.offline?.canDownload==true
+            remove.isEnabled=!busy && state?.offline?.canRemove==true
+        }
+        updateOfflineControls?.invoke()
+        toggle(content,"自动缓存后 3 首","prefetchNextTracks",true)
+        paragraph(content,"按播放顺序缓存后 3 首完整歌曲，所有网络均可使用。网络恢复后自动重试。")
+        controller?.sessionExtras?.getString("prefetchStatus")?.let { paragraph(content,it) }
+        paragraph(content,"流式缓存按存储空间自动设限，最多 2 GiB。已保留的离线音乐单独存放。")
+        action(content,"清理流式缓存") {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { app.media.clearStreaming() }
+                toast("流式缓存已清理，离线音乐和进度已保留")
+            }
+        }
+    }
+    private fun confirmOfflineRemoval(track: Track) {
+        val key=track.cacheKey
+        if(cacheStatus.key!=key || !cacheStatus.offline.canRemove || key in removingDownloads)return
+        confirmLocalRemoval("移除离线下载","移除《${track.title}》的离线下载？原文件和播放进度将保留。") {
+            if(currentTrack()!=track) { toast("歌曲已切换，未移除离线下载");return@confirmLocalRemoval }
+            if(!removingDownloads.add(key))return@confirmLocalRemoval
+            updateOfflineControls?.invoke()
+            lifecycleScope.launch {
+                try {
+                    val exists=withContext(Dispatchers.IO) { app.offlineIndex.getDownload(key)!=null }
+                    if(!exists || currentTrack()!=track) { toast("歌曲或下载状态已变化，未执行移除");return@launch }
+                    app.media.removeOffline(track)
+                    val done=withTimeoutOrNull(10000) {
+                        while(withContext(Dispatchers.IO) { app.offlineIndex.getDownload(key)!=null })delay(250)
+                        true
+                    }
+                    toast(if(done==true)"已移除《${track.title}》的离线下载" else "移除尚未完成，请稍后检查")
+                } catch(e: CancellationException) { throw e }
+                catch(e: Exception) { toast(readableError(e)) }
+                finally { removingDownloads.remove(key);updateOfflineControls?.invoke() }
+            }
         }
     }
     private fun showBottomClearance() {
@@ -1245,7 +1462,12 @@ class MainActivity : CruiseActivity() {
         outState.putString("libraryListSource",if(!showingQueue)selectedSource else libraryListSource)
         outState.putBoolean("detailsOpen",detailsExpanded)
         outState.putParcelable("detailsListPosition",listPositionBeforeDetails)
-        settingsDialog?.takeIf { it.isShowing }?.let { outState.putBoolean("settingsOpen",true);outState.putInt("settingsScroll",panels[it]?.scroll?.scrollY ?: 0) }
+        settingsDialog?.takeIf { it.isShowing }?.let {
+            outState.putBoolean("settingsOpen",true)
+            outState.putString("settingsPage",settingsPage.name)
+            outState.putInt("settingsHomeScroll",settingsHomeScroll)
+            outState.putInt("settingsScroll",panels[it]?.scroll?.scrollY ?: 0)
+        }
         super.onSaveInstanceState(outState)
     }
     override fun onDestroy() { queueFollower.detach();panels.keys.toList().forEach { it.dismiss() }; controllerFuture?.let(MediaController::releaseFuture); artworkJob?.cancel(); super.onDestroy() }

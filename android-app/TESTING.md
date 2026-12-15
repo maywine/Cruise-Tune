@@ -34,10 +34,10 @@ Gradle 自动生成 AIDL 等构建输入。单元测试使用 Robolectric、合�
 
 | 测试类 | 检查内容 | 所需素材 |
 | --- | --- | --- |
-| `LibraryActionsDeviceTest` | 目录移除、排序与播放状态保留 | 无，运行时生成 |
+| `LibraryActionsDeviceTest` | 空目录与空队列引导、单击重播、目录移除、排序与播放状态保留 | 无，运行时生成 |
 | `DeletedQuarkTrackDeviceTest` | 云端失效自动跳过、队列标记、普通错误保留当前歌曲、完整缓存播放 | 无，运行时生成 |
 | `GateRegressionDeviceTest` | Token 代次、PCM 预取门槛、离线续传的剩余空间判断 | 无，运行时生成 |
-| `PlayerDetailsDeviceTest` | 封面、同目录歌词与离线下载 | 基础 FLAC |
+| `PlayerDetailsDeviceTest` | 封面、同目录歌词、离线下载与切歌时的移除确认 | 基础 FLAC |
 | `QueueFollowDeviceTest` | 队列跟随与手动浏览 | 基础 FLAC |
 | `PlaybackOrderDeviceTest` | 顺序切换与播放连续性 | 基础 FLAC |
 | `DashboardStartupDeviceTest` | 打开应用后的队列恢复、待播放广播、重试与取消 | 基础 FLAC |

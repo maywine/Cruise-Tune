@@ -21,6 +21,22 @@ class PlaybackActionTest {
         assertEquals(PlaybackAction.PAUSE, PlaybackAction.choose(false, false, true, false, false))
         assertEquals(PlaybackAction.RESUME, PlaybackAction.choose(false, false, false, false, true))
     }
+    @Test fun endedPlaybackTakesPrecedenceOverStalePlayIntent() {
+        for(ready in listOf(false,true)) {
+            assertEquals(PlaybackAction.REPLAY,PlaybackAction.choose(false,false,ready,false,true,ended=true))
+        }
+        assertEquals(PlaybackAction.LIBRARY,PlaybackAction.choose(false,false,false,false,false,emptySelection=true))
+        assertEquals(PlaybackAction.SCANNING,PlaybackAction.choose(false,false,false,true,false,scanning=true))
+    }
+    @Test fun playbackStatusSeparatesOrderFromLooping() {
+        assertEquals("随机播放 · 不循环",PlaybackModes.description(true,androidx.media3.common.Player.REPEAT_MODE_OFF))
+        assertEquals("随机播放 · 列表循环",PlaybackModes.description(true,androidx.media3.common.Player.REPEAT_MODE_ALL))
+        assertEquals("顺序播放 · 单曲循环",PlaybackModes.description(false,androidx.media3.common.Player.REPEAT_MODE_ONE))
+    }
+    @Test fun onlyExistingOfflineDownloadsOfferRemoval() {
+        val removable=com.cruisetune.player.core.OfflineState.entries.filter { it.canRemove }.map { it.name }.toSet()
+        assertEquals(setOf("QUEUED","DOWNLOADING","SAVED","PAUSED","FAILED"),removable)
+    }
     @Test fun nestedMediaFailureRetainsLoginActionAndSanitizedMessage() {
         val error = IOException("private transport details", IOException(UserError("夸克账号需重新连接", true)))
         assertEquals("夸克账号需重新连接", readableError(error))

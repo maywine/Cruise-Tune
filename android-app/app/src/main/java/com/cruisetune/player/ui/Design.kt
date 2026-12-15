@@ -19,6 +19,7 @@ import kotlin.math.min
 object Design {
     var background = Color.rgb(16, 20, 24); private set
     var panel = Color.rgb(27, 33, 39); private set
+    var selectedSurface = Color.rgb(58, 52, 44); private set
     var raised = Color.rgb(40, 47, 53); private set
     /** Explicit inactive progress track; it must remain visible against the panel in both themes. */
     var progressTrack = Color.rgb(108, 119, 125); private set
@@ -35,6 +36,7 @@ object Design {
         highContrast = contrast; reduceTransparency = solid
         background = Color.parseColor(if (light) "#F2F0EB" else "#101418")
         panel = Color.parseColor(if (light) "#FFFFFF" else "#1B2127")
+        selectedSurface = Color.parseColor(if(light) "#F6E9D3" else "#3A342C")
         raised = Color.parseColor(if (light) "#E2E2DD" else "#282F35")
         progressTrack = Color.parseColor(if (light) "#687277" else "#6C777D")
         progressTrackDisabled = Color.parseColor(if (light) "#A7AFB1" else "#4C575D")
@@ -102,10 +104,20 @@ class TouchButton(context: Context, label: String, private val emphasized: Boole
     }
     private fun refreshAppearance() {
         if (!appearanceReady) return
-        val selected = selection == true || emphasized
-        setTextColor(if (destructive) Design.danger else if (selected) Design.background else Design.text)
-        background = Design.surface(if (selected) Design.accent else Design.raised, 22 * resources.displayMetrics.density,
-            if (hasFocus()) Design.accent else null)
+        val selected = selection == true
+        setTextColor(when {
+            destructive -> Design.danger
+            emphasized -> Design.background
+            selected -> Design.accent
+            else -> Design.text
+        })
+        val fill = when {
+            emphasized -> Design.accent
+            selected -> Design.selectedSurface
+            else -> Design.raised
+        }
+        background = Design.surface(fill, 20 * resources.displayMetrics.density,
+            if (selected || hasFocus()) Design.accent else null)
         alpha = if (!isEnabled) .42f else if (isPressed) .78f else 1f
     }
     fun selectedState(selected: Boolean) {
@@ -166,7 +178,7 @@ class CoverView(context: Context) : View(context) {
     fun artwork(value: Bitmap?) { bitmap = value; invalidate() }
     private fun rebuildGradient() {
         if (width <= 0 || height <= 0) return
-        val hue = ((seed.toLong().and(0xffffffffL) % 50) + 18).toFloat()
+        val hue = ((seed.toLong().and(0xffffffffL) % 46) + 16).toFloat()
         gradient = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), Color.HSVToColor(floatArrayOf(hue, .40f, .82f)), Color.rgb(50, 59, 67), Shader.TileMode.CLAMP)
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -187,16 +199,25 @@ class CoverView(context: Context) : View(context) {
         } ?: run {
             paint.shader = gradient
             canvas.drawRect(0f, 0f, w, h, paint); paint.shader = null
-            paint.color = Color.argb(80, 20, 25, 29)
-            canvas.drawCircle(w * .62f, h * .52f, w * .42f, paint)
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = w * .008f
-            paint.color = Color.argb(90, 244, 223, 189)
-            for (i in 0..5) canvas.drawCircle(w * .62f, h * .52f, w * (.13f + i * .047f), paint)
-            paint.style = Paint.Style.FILL; paint.color = Design.accent
-            canvas.drawCircle(w * .62f, h * .52f, w * .052f, paint)
-            paint.color = Color.argb(200, 244, 237, 220)
-            rect.set(w * .13f, h * .18f, w * .17f, h * .46f); canvas.drawRoundRect(rect, w * .02f, w * .02f, paint)
-            rect.set(w * .21f, h * .12f, w * .25f, h * .54f); canvas.drawRoundRect(rect, w * .02f, w * .02f, paint)
+            canvas.translate(w * .55f, h * .51f)
+            paint.color = Color.rgb(28, 32, 36)
+            canvas.drawCircle(0f, 0f, w * .43f, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = w * .004f
+            paint.color = Color.argb(60, 244, 223, 189)
+            for (i in 0..10) canvas.drawCircle(0f, 0f, w * (.21f + i * .019f), paint)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.rgb(228, 192, 140)
+            canvas.drawCircle(0f, 0f, w * .17f, paint)
+            paint.color = Color.rgb(28, 32, 36)
+            canvas.drawCircle(0f, 0f, w * .032f, paint)
+            paint.color = Color.rgb(249, 241, 219)
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = w * .025f
+            canvas.drawLine(-w * .43f, -h * .38f, -w * .43f, -h * .02f, paint)
+            canvas.drawLine(-w * .43f, -h * .02f, -w * .32f, h * .16f, paint)
+            paint.strokeWidth = w * .055f
+            canvas.drawLine(-w * .33f, h * .14f, -w * .30f, h * .19f, paint)
         }
         canvas.restore()
     }

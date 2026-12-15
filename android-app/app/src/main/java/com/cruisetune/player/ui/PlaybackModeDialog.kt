@@ -18,6 +18,11 @@ object PlaybackModes {
         Player.REPEAT_MODE_ALL -> "列表循环"
         else -> "顺序播放"
     }
+    fun description(shuffled: Boolean, repeatMode: Int): String {
+        val order = if (shuffled) "随机播放" else "顺序播放"
+        val loop = if (repeatMode == Player.REPEAT_MODE_OFF) "不循环" else label(repeatMode)
+        return "$order · $loop"
+    }
     fun show(context: Context, current: Int, select: (Int) -> Unit): AlertDialog {
         val group = RadioGroup(context).apply { setPadding(context.dp(20),0,context.dp(20),0) }
         val scroll = ScrollView(context).apply { addView(group) }

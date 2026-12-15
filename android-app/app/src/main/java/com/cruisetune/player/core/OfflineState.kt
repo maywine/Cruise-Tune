@@ -9,7 +9,12 @@ enum class OfflineState(val label: String, val canDownload: Boolean) {
     PAUSED("继续下载", true),
     FAILED("重试下载", true),
     REMOVING("正在移除", false),
-    UNAVAILABLE("暂不可用", false)
+    UNAVAILABLE("暂不可用", false);
+
+    val canRemove: Boolean get() = when(this) {
+        SAVED, QUEUED, DOWNLOADING, PAUSED, FAILED -> true
+        else -> false
+    }
 }
 
 data class StorageStatus(val text: String, val offline: OfflineState)

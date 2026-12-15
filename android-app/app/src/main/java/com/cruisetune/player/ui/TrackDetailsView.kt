@@ -13,6 +13,7 @@ import android.widget.ScrollView
 import androidx.core.view.ViewCompat
 import androidx.core.view.animation.PathInterpolatorCompat
 import androidx.core.widget.TextViewCompat
+import androidx.media3.common.Player
 import com.cruisetune.player.R
 import com.cruisetune.player.core.OfflineState
 import com.cruisetune.player.ui.Design.dp
@@ -56,12 +57,15 @@ internal class ArtworkSwitcher(context: Context) : FrameLayout(context) {
 
 internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keepOffline: () -> Unit,
     toggleOrder: () -> Unit = {}, toggleRepeat: () -> Unit = {}) : LinearLayout(context) {
-    private val actionHorizontalPadding = context.dp(4)
+    private val actionHorizontalPadding = context.dp(2)
     private val largeActions = resources.configuration.fontScale > 1.3f && resources.configuration.screenWidthDp < 350
     // Wide car panels have enough room for an even rhythm. Narrow panels retain the
     // content-aware weighting so the four-character offline label remains intact.
-    private val balancedActions = resources.configuration.screenWidthDp >= 500
-    private val descriptiveActionLabels = balancedActions || largeActions
+    private var balancedActions = resources.configuration.screenWidthDp >= 500
+    private val descriptiveActionLabels get() = balancedActions || largeActions
+    private var orderSwitchPending=false
+    private var currentRepeat=Player.REPEAT_MODE_OFF
+    private var repeatSwitchPending=false
     private val artwork = ArtworkSwitcher(context).apply { id = R.id.player_artwork }
     private val lyrics = object:LinearLayout(context) {
         override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
@@ -90,7 +94,10 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
         addView(plainScroll,LayoutParams(-1,0,1f))
     }
     private var plainKey: String? = null
-    private val metadata = LinearLayout(context).apply { orientation=VERTICAL }
+    private val sharedMetadataRow = resources.configuration.screenWidthDp > resources.configuration.screenHeightDp
+    private val metadata = LinearLayout(context).apply { orientation=if(sharedMetadataRow)HORIZONTAL else VERTICAL;gravity=Gravity.CENTER }
+    private val separator = Design.label(context, "  ·  ", 18f, Design.secondary)
+    private val actionRow = LinearLayout(context)
     private val artistLabel = Design.label(context, "", 20f).apply {
         id=R.id.player_artist;gravity=Gravity.CENTER;minLines=1;maxLines=1;ellipsize=TextUtils.TruncateAt.END;visibility=INVISIBLE
     }
@@ -98,19 +105,19 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
         id=R.id.player_album;gravity=Gravity.CENTER;minLines=1;maxLines=1;ellipsize=TextUtils.TruncateAt.END;visibility=INVISIBLE
     }
     private val mode = TouchButton(context, "歌词").apply {
-        id=R.id.player_lyrics_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(6),actionHorizontalPadding,context.dp(6));fitActionText()
+        id=R.id.player_lyrics_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(4),actionHorizontalPadding,context.dp(4));fitActionText()
         isEnabled=false;setOnClickListener { toggleLyrics() }
     }
     private val offline = TouchButton(context, "保留离线").apply {
-        id=R.id.player_offline;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(6),actionHorizontalPadding,context.dp(6));fitActionText()
+        id=R.id.player_offline;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(4),actionHorizontalPadding,context.dp(4));fitActionText()
         isEnabled=false;setOnClickListener { keepOffline() }
     }
     private val order = TouchButton(context, "顺序").apply {
-        id=R.id.player_order_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(6),actionHorizontalPadding,context.dp(6));fitActionText()
+        id=R.id.player_order_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(4),actionHorizontalPadding,context.dp(4));fitActionText()
         isEnabled=false;maxLines=1;setOnClickListener { toggleOrder() }
     }
     private val repeat = TouchButton(context, "循环").apply {
-        id=R.id.player_repeat_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(6),actionHorizontalPadding,context.dp(6));fitActionText()
+        id=R.id.player_repeat_toggle;minHeight=context.dp(48);setPadding(actionHorizontalPadding,context.dp(4),actionHorizontalPadding,context.dp(4));fitActionText()
         isEnabled=false;maxLines=1;setOnClickListener { toggleRepeat() }
     }
 
@@ -124,16 +131,28 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
         content.addView(lyrics,FrameLayout.LayoutParams(-1,-1))
         content.addView(plainLyrics,FrameLayout.LayoutParams(-1,-1))
         addView(content,LayoutParams(-1,0,1f))
-        metadata.addView(artistLabel,LayoutParams(-1,-2))
-        metadata.addView(albumLabel,LayoutParams(-1,-2).apply { topMargin=context.dp(4) })
+        if(sharedMetadataRow) {
+            artistLabel.textSize=18f
+            artistLabel.gravity=Gravity.END or Gravity.CENTER_VERTICAL
+            albumLabel.gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            metadata.addView(artistLabel,LayoutParams(0,-2,1f))
+            metadata.addView(separator)
+            metadata.addView(albumLabel,LayoutParams(0,-2,1f))
+        } else {
+            metadata.addView(artistLabel,LayoutParams(-1,-2))
+            metadata.addView(albumLabel,LayoutParams(-1,-2).apply { topMargin=context.dp(4) })
+        }
         addView(metadata,LayoutParams(-1,-2).apply { topMargin=context.dp(8);bottomMargin=context.dp(4) })
-        val actions=LinearLayout(context).apply { orientation=if (largeActions) VERTICAL else HORIZONTAL }
+        val actions=actionRow.apply {
+            orientation=if (largeActions) VERTICAL else HORIZONTAL
+            isBaselineAligned=false
+        }
         fun addButton(row: LinearLayout, button: View, weight: Float = 1f, gapDp: Int = 8) {
             row.addView(button,LayoutParams(0,-2,weight).apply { if (row.childCount > 0) marginStart=context.dp(gapDp) })
         }
         if (largeActions) {
-            val first=LinearLayout(context).apply { orientation = HORIZONTAL }
-            val second=LinearLayout(context).apply { orientation = HORIZONTAL }
+            val first=LinearLayout(context).apply { orientation = HORIZONTAL; isBaselineAligned=false }
+            val second=LinearLayout(context).apply { orientation = HORIZONTAL; isBaselineAligned=false }
             addButton(first,mode);addButton(first,order)
             addButton(second,repeat);addButton(second,offline)
             actions.addView(first,LayoutParams(-1,-2))
@@ -142,21 +161,57 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
             addButton(actions,mode)
             // The larger gaps visually separate utility controls from the playback-mode pair.
             addButton(actions,order,1f,if (balancedActions) 16 else 8)
-            addButton(actions,repeat,if (balancedActions) 1f else 1.25f)
-            addButton(actions,offline,if (balancedActions) 1f else 1.6f,if (balancedActions) 16 else 8)
+            addButton(actions,repeat,if (balancedActions) 1f else 1.5f)
+            addButton(actions,offline,if (balancedActions) 1f else 2f,if (balancedActions) 16 else 8)
         }
         addView(actions,LayoutParams(-1,-2))
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val minimumLabel=TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,16f,resources.displayMetrics)*4
+        val wide=MeasureSpec.getSize(widthMeasureSpec)>=context.dp(40)+4*(minimumLabel+2*actionHorizontalPadding)
+        if(!largeActions && wide!=balancedActions) {
+            balancedActions=wide
+            val weights=if(wide)floatArrayOf(1f,1f,1f,1f) else floatArrayOf(1f,1f,1.5f,2f)
+            for(index in weights.indices) {
+                val params=actionRow.getChildAt(index).layoutParams as LayoutParams
+                params.weight=weights[index]
+                params.marginStart=context.dp(when {
+                    index==0 -> 0
+                    wide && index!=2 -> 16
+                    else -> 8
+                })
+                params.resolveLayoutDirection(layoutDirection)
+            }
+            updateModeLabels()
+        }
+        super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+    }
+
+    fun placeTimeline(timeline: View) {
+        addView(timeline,indexOfChild(actionRow),LayoutParams(-1,-2).apply { bottomMargin=context.dp(6) })
+    }
+
     fun showArtwork(track: String?, bitmap: Bitmap?) = artwork.show(track, bitmap)
 
-    fun updateOrder(shuffled: Boolean, available: Boolean, switching: Boolean = false) {
+    private fun updateModeLabels() {
         order.setTextIfChanged(when {
-            switching -> "切换"
-            shuffled -> if (descriptiveActionLabels) "随机播放" else "随机"
+            orderSwitchPending -> "切换"
+            order.isSelected -> if (descriptiveActionLabels) "随机播放" else "随机"
             else -> if (descriptiveActionLabels) "顺序播放" else "顺序"
         })
+        repeat.setTextIfChanged(when {
+            repeatSwitchPending -> "切换中"
+            currentRepeat==Player.REPEAT_MODE_ONE -> if(descriptiveActionLabels)"单曲循环" else "单曲"
+            currentRepeat==Player.REPEAT_MODE_ALL -> if(descriptiveActionLabels)"列表循环" else "循环"
+            else -> if(descriptiveActionLabels)"循环：关" else "不循环"
+        })
+    }
+
+    fun updateOrder(shuffled: Boolean, available: Boolean, switching: Boolean = false) {
+        orderSwitchPending=switching
         order.selectedState(shuffled)
+        updateModeLabels()
         order.isEnabled=available && !switching
         order.contentDescription=when {
             switching -> "正在切换播放顺序"
@@ -168,20 +223,19 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
     }
 
     fun updateRepeat(repeatMode: Int, available: Boolean, switching: Boolean = false) {
+        currentRepeat=repeatMode
+        repeatSwitchPending=switching
         val enabled = PlaybackModes.queueLoopEnabled(repeatMode)
         repeat.selectedState(enabled)
-        repeat.setTextIfChanged(when {
-            switching -> "切换中"
-            enabled -> if (descriptiveActionLabels) "列表循环" else "循环"
-            else -> if (descriptiveActionLabels) "循环：关" else "不循环"
-        })
+        updateModeLabels()
         repeat.isEnabled=available
         repeat.contentDescription=when {
             switching -> if (enabled) "正在开启列表循环，点击可取消切换" else "正在关闭列表循环，点击可取消切换"
+            repeatMode==Player.REPEAT_MODE_ONE -> "当前单曲循环，点击开启列表循环"
             enabled -> "当前列表循环，点击关闭列表循环"
             else -> "当前不循环，点击开启列表循环"
         }
-        ViewCompat.setStateDescription(repeat,if(switching)"切换中" else if(enabled)"列表循环" else "不循环")
+        ViewCompat.setStateDescription(repeat,if(switching)"切换中" else if(repeatMode==Player.REPEAT_MODE_OFF)"不循环" else PlaybackModes.label(repeatMode))
     }
 
     fun update(artist: String?, album: String?, showingLyrics: Boolean, state: LyricsState,
@@ -190,6 +244,14 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
         // Reserve both text rows while the audio tags load so artwork and lyrics stay anchored.
         artistLabel.visibility=if(artist.isNullOrBlank())INVISIBLE else VISIBLE
         albumLabel.visibility=if(album.isNullOrBlank())INVISIBLE else VISIBLE
+        if(sharedMetadataRow) {
+            val paired=!artist.isNullOrBlank() && !album.isNullOrBlank()
+            separator.visibility=if(paired)VISIBLE else GONE
+            artistLabel.gravity=if(paired)Gravity.END or Gravity.CENTER_VERTICAL else Gravity.CENTER
+            albumLabel.gravity=if(paired)Gravity.START or Gravity.CENTER_VERTICAL else Gravity.CENTER
+            if(artist.isNullOrBlank() && !album.isNullOrBlank())artistLabel.visibility=GONE
+            if(album.isNullOrBlank() && !artist.isNullOrBlank())albumLabel.visibility=GONE
+        }
         artwork.visibility=if(showingLyrics)GONE else VISIBLE
         val untimed = !state.lyrics?.plainText.isNullOrBlank()
         lyrics.visibility=if(showingLyrics && !untimed)VISIBLE else GONE
@@ -220,6 +282,8 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
     private fun TextView.setTextIfChanged(value: CharSequence) { if(!TextUtils.equals(text,value))text=value }
     private fun TextView.fitActionText() {
         maxLines = 1
-        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this,16,18,1,TypedValue.COMPLEX_UNIT_SP)
+        textSize=16f
+        val minimumSp=if(resources.configuration.fontScale>1.3f)13 else 14
+        TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this,minimumSp,18,1,TypedValue.COMPLEX_UNIT_SP)
     }
 }
