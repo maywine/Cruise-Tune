@@ -78,12 +78,16 @@ class LibraryDatabase(context: Context) : SQLiteOpenHelper(context, "cruise-libr
             put("root", source.rootId); put("account", source.accountId); put("recursive", if (source.recursive) 1 else 0)
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
-    fun tracks(sourceId: String? = null): List<Track> {
+    fun tracks(sourceId: String? = null): List<Track> = readTracks(sourceId)
+        .sortedWith { a, b -> NaturalOrder.compare(a.relativePath, b.relativePath) }
+
+    /** Callers applying a user-selected order can skip the default directory sort. */
+    internal fun readTracks(sourceId: String? = null): List<Track> {
         val where = if (sourceId == null) "present=1" else "present=1 AND source_id=?"
         val args = sourceId?.let { arrayOf(it) }
         return readableDatabase.rawQuery("SELECT payload FROM tracks WHERE $where", args).use { c ->
             buildList { while (c.moveToNext()) runCatching { JsonCodec.decode(c.getString(0)) }.getOrNull()?.let { add(it) } }
-        }.sortedWith { a, b -> NaturalOrder.compare(a.relativePath, b.relativePath) }
+        }
     }
     fun findTrack(id: String): Track? {
         readableDatabase.rawQuery("SELECT payload FROM tracks WHERE id=?", arrayOf(id)).use { c ->

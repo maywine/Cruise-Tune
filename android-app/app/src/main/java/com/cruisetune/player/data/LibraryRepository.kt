@@ -42,7 +42,7 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
     }
     suspend fun reload(message: String? = null) = withContext(Dispatchers.IO) {
         retentionSnapshot()?.let { database.pruneMissingTracks(it) }
-        stateMutable.value = stateMutable.value.copy(sources = database.sources(), tracks = database.tracks(), message = message, sourcePaths = database.sourcePaths())
+        stateMutable.value = stateMutable.value.copy(sources = database.sources(), tracks = database.readTracks(), message = message, sourcePaths = database.sourcePaths())
     }
     suspend fun addAndScan(source: MusicSource, directoryPath: String = "", confirmedExistingId: String? = null, independent: Boolean = false,
         initialChildren: List<RemoteEntry>? = null): MusicSource = scanLock.withLock {

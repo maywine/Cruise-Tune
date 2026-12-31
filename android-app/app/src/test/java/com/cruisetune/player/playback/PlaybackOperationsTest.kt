@@ -13,6 +13,16 @@ import org.junit.Test
 class PlaybackOperationsTest {
     private val entries = (0..5).map { QueueEntry(Track("$it", "source", "$it", "Track $it"), it) }
 
+    @Test fun pagingBuildsOnlyRequestedItemsEvenAtTheLastPageOrAnOverflowingOffset() {
+        val items = (0 until 10_003).toList()
+        val built = mutableListOf<Int>()
+        assertEquals((9950..9999).toList(), items.libraryPage(199, 50).map { built.add(it); it })
+        assertEquals(50, built.size)
+        assertEquals(listOf(10000, 10001, 10002), items.libraryPage(200, 50))
+        assertTrue(items.libraryPage(Int.MAX_VALUE, 1000).isEmpty())
+        assertTrue(emptyList<String>().libraryPage(0, 1).isEmpty())
+    }
+
     @Test fun retryStopsTheOldLoadBeforePreparingAndPreservesSelectionAndPosition() {
         for (state in listOf(Player.STATE_READY, Player.STATE_BUFFERING, Player.STATE_IDLE)) {
             for (playing in listOf(false, true)) {

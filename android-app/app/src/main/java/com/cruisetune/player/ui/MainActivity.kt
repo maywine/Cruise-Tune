@@ -94,6 +94,7 @@ class MainActivity : CruiseActivity() {
     private lateinit var recycler: RecyclerView
     private var pendingListPosition: Parcelable? = null
     private var pendingListStart = false
+    private val trackLists = TrackLists()
     private var submittedTracks: List<Track>? = null
     private var renderedQueue = false
     private var libraryListPosition: Parcelable? = null
@@ -183,14 +184,19 @@ class MainActivity : CruiseActivity() {
         }
         controllerFuture = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java)))
             .setListener(object : MediaController.Listener {
-                override fun onExtrasChanged(controller: MediaController, extras: Bundle) { renderPlayer(); renderList() }
+                override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                    renderPlayer()
+                    if (!detailsExpanded) renderListStatus()
+                }
             }).buildAsync().also { future ->
             future.addListener({
                 if (isDestroyed) return@addListener
                 runCatching { future.get() }.onSuccess { c ->
                     controller = c
+                    trackLists.invalidateQueue()
                     c.addListener(object : Player.Listener {
                         override fun onEvents(player: Player, events: Player.Events) {
+                            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) trackLists.invalidateQueue()
                             if (events.contains(Player.EVENT_REPEAT_MODE_CHANGED)) settleRepeatSwitch(player)
                             renderPlayer()
                             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED)) onQueueChanged(player.mediaItemCount)
@@ -206,8 +212,11 @@ class MainActivity : CruiseActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     app.library.state.collect { state ->
+                        val refreshRows = library.tracks !== state.tracks
                         library = state
-                        renderList()
+                        if (refreshRows && showingQueue) trackLists.invalidateLibrary()
+                        if (refreshRows || submittedTracks == null) renderList()
+                        else if (!detailsExpanded) renderListStatus()
                         if (state.message != null && state.message != lastMessage) { lastMessage = state.message; toast(state.message) }
                         renderPlayer()
                     }
@@ -408,7 +417,7 @@ class MainActivity : CruiseActivity() {
         return PlaybackAction.choose(c?.playerError!=null,c?.sessionExtras?.getBoolean("needsLogin")==true,
             !noQueue && c?.playWhenReady==true,noQueue && library.tracks.isEmpty(),!noQueue && (c?.currentPosition ?: 0)>0,
             ended=!noQueue && c?.playbackState==Player.STATE_ENDED,
-            emptySelection=noQueue && filter!=null && library.tracks.isNotEmpty() && library.tracks.none { it.sourceId==filter },
+            emptySelection=noQueue && filter!=null && library.tracks.isNotEmpty() && libraryTracks().isEmpty(),
             scanning=library.scanning!=null)
     }
     private fun performPlaybackAction() {
@@ -479,13 +488,15 @@ class MainActivity : CruiseActivity() {
         }
         queueTab.selectedState(showingQueue); libraryTab.selectedState(!showingQueue)
         val c = controller
-        val tracks = if (showingQueue) (0 until (c?.mediaItemCount ?: 0)).mapNotNull { index ->
-            val item = c!!.getMediaItemAt(index)
-            item.mediaMetadata.extras?.getString("track")?.let { runCatching { JsonCodec.decode(it) }.getOrNull() }
-        } else libraryTracks()
+        val tracks = when {
+            !showingQueue -> libraryTracks()
+            c == null -> emptyList()
+            else -> trackLists.queue(c.mediaItemCount) { index ->
+                c.getMediaItemAt(index).mediaMetadata.extras?.getString("track")
+            }
+        }
         queueFollower.update(showingQueue,c?.currentMediaItem?.mediaId,tracks)
         val listAdapter=adapter;val listView=recycler
-        listAdapter.updateMissing(c?.sessionExtras?.getStringArrayList("missingTrackIds")?.toSet() ?: emptySet())
         fun committed() {
             if(adapter!==listAdapter || recycler!==listView || listAdapter.currentList!=submittedTracks)return
             if(pendingListStart)(listView.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0,0)
@@ -497,6 +508,13 @@ class MainActivity : CruiseActivity() {
         if(submittedTracks!=tracks) { submittedTracks=tracks;listAdapter.submitList(tracks) { committed() } }
         else if(listAdapter.currentList==tracks)committed()
         adapter.updatePlayback(c?.currentMediaItem?.mediaId, playbackLabel(c))
+        renderListStatus()
+    }
+
+    private fun renderListStatus() {
+        val tracks = submittedTracks ?: return
+        val c = controller
+        adapter.updateMissing(c?.sessionExtras?.getStringArrayList("missingTrackIds")?.toSet() ?: emptySet())
         empty.visibility = if (tracks.isEmpty()) View.VISIBLE else View.GONE
         val scanning=library.scanning!=null
         empty.isEnabled=!scanning || library.tracks.isNotEmpty()
@@ -509,8 +527,7 @@ class MainActivity : CruiseActivity() {
         if(scanning) {
             listTitle.text="正在读取目录 · ${library.scannedCount} 首"
             listTitle.contentDescription=listTitle.text
-        }
-        if (library.scanning == null) {
+        } else {
             val name = if(showingQueue) "队列" else library.sources.find { it.id == selectedSource }?.title ?: "曲库"
             val repeatMode = pendingRepeatMode ?: c?.repeatMode ?: Player.REPEAT_MODE_OFF
             listTitle.text = "$name · ${tracks.size} 首"
@@ -518,7 +535,7 @@ class MainActivity : CruiseActivity() {
         }
     }
     private fun trackSort() = TrackSort.fromPreference(app.preferences.getString(TrackSort.PREFERENCE, null))
-    private fun libraryTracks() = trackSort().sorted(library.tracks.filter { selectedSource == null || it.sourceId == selectedSource })
+    private fun libraryTracks() = trackLists.library(library.tracks, selectedSource, trackSort())
     private fun showTrackSort() {
         val (dialog, content) = panel(if (showingQueue) "队列排序" else "曲库排序")
         paragraph(content, if (showingQueue) "调整播放队列顺序，保留当前歌曲和播放进度。" else "选择歌曲排列方式，点播时按此顺序建立队列。")
@@ -733,11 +750,10 @@ class MainActivity : CruiseActivity() {
             seek.progress = if(total > 0) (c.currentPosition * 10000 / total).toInt().coerceIn(0,10000) else 0
         }
         elapsed.updateText(time(displayedPosition()))
-        duration.updateText(if(total > 0) time(total) else "时长未知")
-        duration.contentDescription = if(total > 0) "总时长 ${time(total)}" else "总时长未知"
-        if(showingLyrics && lyricsState.key == activeLyricsKey) {
-            renderLyricsAt(displayedPosition())
-        }
+        val durationLabel = if (total > 0) time(total) else "时长未知"
+        duration.updateText(durationLabel)
+        duration.contentDescription = if (total > 0) "总时长 $durationLabel" else "总时长未知"
+        renderLyricsAt(displayedPosition())
     }
     private fun renderLyricsAt(position:Long) {
         if(showingLyrics && lyricsState.key == activeLyricsKey) {
@@ -1125,7 +1141,7 @@ class MainActivity : CruiseActivity() {
             while (isActive) {
                 val c = controller ?: break
                 val saved = withContext(Dispatchers.IO) { app.database.restore() }
-                val future = com.cruisetune.player.playback.LookAheadPlan.select(saved.entries.map { it.track }, c.currentMediaItemIndex, c.repeatMode,
+                val future = com.cruisetune.player.playback.LookAheadPlan.select(saved.entries.trackView { it }, c.currentMediaItemIndex, c.repeatMode,
                     nextIndex = { c.currentTimeline.getNextWindowIndex(it, c.repeatMode, c.shuffleModeEnabled) })
                 result.text = future.mapIndexed { index, track ->
                     val bytes = app.media.stream.getCachedBytes(track.cacheKey, 0, -1)

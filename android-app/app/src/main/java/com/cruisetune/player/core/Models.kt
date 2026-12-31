@@ -40,6 +40,12 @@ interface MusicProvider {
     suspend fun resolve(fileId: String): ReadRequest
 }
 data class QueueEntry(val track: Track, val originalIndex: Int)
+/** A read-only projection of a queue snapshot. Only requested positions are evaluated. */
+internal fun <T> List<QueueEntry>.trackView(select: (Track) -> T): List<T> = object : AbstractList<T>() {
+    override val size get() = this@trackView.size
+    override fun get(index: Int): T = select(this@trackView[index].track)
+}
+
 data class PlaybackSnapshot(
     val revision: Long = 0,
     val entries: List<QueueEntry> = emptyList(),

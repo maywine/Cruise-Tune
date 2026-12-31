@@ -23,6 +23,20 @@ class LookAheadPrefetchTest {
         engine.cancel(); runCurrent()
     }
     private fun tracks() = (0..5).map { Track("$it", "source", "$it", "Song $it", size = 5000000) }
+    @Test fun largeQueueOnlyReadsTheRequestedPositions() {
+        val visited = mutableListOf<Int>()
+        val entries = object : AbstractList<QueueEntry>() {
+            override val size = 10_000
+            override fun get(index: Int): QueueEntry {
+                visited += index
+                return QueueEntry(Track("$index", "source", "$index", "Song $index"), index)
+            }
+        }
+        val next = LookAheadPlan.select(entries.trackView { it }, 9998, 2)
+        assertEquals(listOf(9999, 0, 1), visited)
+        assertEquals(listOf("9999", "0", "1"), next.map { it.id })
+    }
+
     @Test fun followsNextThreeAndLoopBoundary() {
         val t=tracks()
         assertEquals(listOf("1","2","3"),LookAheadPlan.select(t,0,0).map { it.id })

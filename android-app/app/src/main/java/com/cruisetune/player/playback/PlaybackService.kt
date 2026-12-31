@@ -24,6 +24,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal fun <T> List<T>.libraryPage(page: Int, pageSize: Int): List<T> {
+    val start = page.toLong() * pageSize
+    if (start >= size) return emptyList()
+    return subList(start.toInt(), minOf(start + pageSize, size.toLong()).toInt())
+}
+
 @UnstableApi
 class PlaybackService : MediaLibraryService() {
     companion object {
@@ -421,7 +427,7 @@ class PlaybackService : MediaLibraryService() {
         recoveryRepair?.cancel(); recoveryRepair = null
         recoveryPolicy.failed(track.cacheKey)
         if (missing) missingTrackIds += track.id
-        val next = recoveryPolicy.nextIndex(entries.map { it.track.cacheKey }, player.currentMediaItemIndex) { index ->
+        val next = recoveryPolicy.nextIndex(entries.trackView { it.cacheKey }, player.currentMediaItemIndex) { index ->
             val repeat = if (player.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else player.repeatMode
             player.currentTimeline.getNextWindowIndex(index, repeat, player.shuffleModeEnabled)
         }
@@ -485,7 +491,7 @@ class PlaybackService : MediaLibraryService() {
         ready.await()
         cancelRecovery(); recoveryPolicy.reset()
         val order = TrackSort.fromPreference(app.preferences.getString(TrackSort.PREFERENCE, null))
-        val tracks = withContext(Dispatchers.IO) { order.sorted(app.database.tracks(sourceId)).let { list ->
+        val tracks = withContext(Dispatchers.IO) { order.sorted(app.database.readTracks(sourceId)).let { list ->
             if (list.any { it.id == id }) list else listOfNotNull(app.database.findTrack(id))
         } }
         if (screenOff.isScreenOff()) { pauseForScreenOff(); return }
@@ -560,7 +566,7 @@ class PlaybackService : MediaLibraryService() {
     private fun cancelPrefetch() { prefetch.cancel() }
     private fun maybePrefetch() {
         if (!ready.isCompleted || applying || recovery?.rebuilding == false) return
-        val wanted = LookAheadPlan.select(entries.map { it.track }, player.currentMediaItemIndex, player.repeatMode, nextIndex = { index ->
+        val wanted = LookAheadPlan.select(entries.trackView { it }, player.currentMediaItemIndex, player.repeatMode, nextIndex = { index ->
             player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
         }).filterNot { it.cacheKey == recovery?.track?.cacheKey }
         // Reserve room for the currently playing file as well as the upcoming files; avoid LRU churn.
@@ -662,13 +668,20 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = future {
             if (page < 0 || pageSize !in 1..1000) return@future LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-            val all = withContext(Dispatchers.IO) {
-                if (parentId == "root") app.database.sources().map { s ->
-                    MediaItem.Builder().setMediaId("source:${s.id}").setMediaMetadata(MediaMetadata.Builder().setTitle(s.title).setIsBrowsable(true).setIsPlayable(false).setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build()
-                } else if (parentId.startsWith("source:")) app.database.tracks(parentId.removePrefix("source:")).map(app.media::mediaItem)
-                else emptyList()
+            val items = withContext(Dispatchers.IO) {
+                when {
+                    parentId == "root" -> app.database.sources().libraryPage(page, pageSize).map { source ->
+                        val metadata = MediaMetadata.Builder().setTitle(source.title)
+                            .setIsBrowsable(true).setIsPlayable(false)
+                            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()
+                        MediaItem.Builder().setMediaId("source:${source.id}").setMediaMetadata(metadata).build()
+                    }
+                    parentId.startsWith("source:") -> app.database.tracks(parentId.removePrefix("source:"))
+                        .libraryPage(page, pageSize).map(app.media::mediaItem)
+                    else -> emptyList()
+                }
             }
-            LibraryResult.ofItemList(all.drop((page.toLong() * pageSize).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).take(pageSize), params)
+            LibraryResult.ofItemList(items, params)
         }
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> = future {
             val track = withContext(Dispatchers.IO) { app.database.findTrack(mediaId) }

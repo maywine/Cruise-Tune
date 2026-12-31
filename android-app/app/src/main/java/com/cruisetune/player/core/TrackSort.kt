@@ -9,11 +9,13 @@ enum class TrackSort(val label: String) {
     fun sorted(tracks: List<Track>): List<Track> {
         val byTitle = this == TITLE_ASC || this == TITLE_DESC
         val comparator = Comparator<Track> { a, b ->
-            NaturalOrder.compare(if (byTitle) a.title else a.relativePath, if (byTitle) b.title else b.relativePath)
-                .takeIf { it != 0 } ?: NaturalOrder.compare(a.relativePath, b.relativePath)
-                .takeIf { it != 0 } ?: a.id.compareTo(b.id)
+            val titleOrder = if (byTitle) NaturalOrder.compare(a.title, b.title) else 0
+            if (titleOrder != 0) return@Comparator titleOrder
+            val pathOrder = NaturalOrder.compare(a.relativePath, b.relativePath)
+            if (pathOrder != 0) pathOrder else a.id.compareTo(b.id)
         }
-        return tracks.sortedWith(if (this == PATH_DESC || this == TITLE_DESC) Comparator { a, b -> comparator.compare(b, a) } else comparator)
+        val descending = this == PATH_DESC || this == TITLE_DESC
+        return tracks.sortedWith(if (descending) Comparator { a, b -> comparator.compare(b, a) } else comparator)
     }
 
     fun queue(snapshot: PlaybackSnapshot, revision: Long): PlaybackSnapshot {

@@ -24,6 +24,15 @@ class LibraryDatabaseTest {
         database = LibraryDatabase(app); database.saveSource(source)
     }
     @After fun tearDown() { database.close(); app.deleteDatabase("cruise-library.db") }
+    @Test fun directUserSortMatchesDefaultReadThenSortAndPreservesBrowserOrder() {
+        val tracks = listOf(track("10"), track("2"), track("1").copy(title = "歌曲11"))
+        database.replaceScan(source.id, tracks)
+        val browser = database.tracks(source.id)
+        assertEquals(listOf("1", "2", "10"), browser.map { it.id })
+        for (order in TrackSort.entries) {
+            assertEquals(order.sorted(browser), order.sorted(database.readTracks(source.id)))
+        }
+    }
     @Test fun restoredAfterDatabaseReopenPreservesPositionOrderAndModes() {
         val s = snapshot(1, listOf(track("b"), track("a")), 75000)
         database.saveQueue(s); database.savePosition(s.copy(positionMs = 82000))
