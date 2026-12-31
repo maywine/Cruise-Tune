@@ -2,6 +2,7 @@ package com.cruisetune.player.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
@@ -17,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -153,6 +155,68 @@ class TrackDetailsViewTest {
         assertEquals(empty,bounds("Artist","Album"))
         assertEquals(empty,bounds("测试歌手","测试专辑"))
         assertEquals(empty,bounds(null,null))
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun onlyTheVisibleFallbackRecordTurnsAroundItsSpindle() {
+        val controller = Robolectric.buildActivity(android.app.Activity::class.java).setup().visible()
+        try {
+            val activity = controller.get()
+            val artwork = ArtworkSwitcher(activity)
+            artwork.show("one", null)
+            activity.setContentView(artwork, FrameLayout.LayoutParams(256, 256))
+            measureExactly(artwork, 256, 256)
+            // Keep the display clock under test control while the record requests continuous frames.
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+            val clock = shadowOf(Looper.getMainLooper())
+            fun frame() = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).also {
+                artwork.draw(Canvas(it))
+            }
+            val record = (artwork.getChildAt(0) as TurntableView).getChildAt(0)
+            fun tick(count: Int) = repeat(count) { clock.idleFor(Duration.ofMillis(16)) }
+            val initial = frame()
+            artwork.setRecordPlaying(true)
+            tick(126)
+            val quarter = frame()
+            assertEquals(90f, record.rotation, 1f)
+            assertFalse(initial.sameAs(quarter))
+            // Only the groove texture should move. The plain label and metalwork stay fixed.
+            assertEquals(initial.getPixel(148, 113), quarter.getPixel(148, 113))
+            assertEquals(initial.getPixel(139, 128), quarter.getPixel(139, 128))
+            assertEquals(initial.getPixel(28, 65), quarter.getPixel(28, 65))
+            assertEquals(initial.getPixel(180, 10), quarter.getPixel(180, 10))
+            artwork.setRecordPlaying(false)
+            tick(62)
+            assertTrue(quarter.sameAs(frame()))
+            artwork.setRecordPlaying(true)
+            tick(32)
+            assertEquals(112f, record.rotation, 2f)
+            val resumed = frame()
+            assertFalse(quarter.sameAs(resumed))
+
+            artwork.visibility = View.GONE
+            tick(62)
+            artwork.visibility = View.VISIBLE
+            assertTrue(resumed.sameAs(frame()))
+            tick(32)
+            assertFalse(resumed.sameAs(frame()))
+
+            activity.getSharedPreferences("preferences", 0).edit().putBoolean("reduceMotion", true).apply()
+            artwork.setRecordPlaying(true)
+            val still = frame()
+            tick(62)
+            assertTrue(still.sameAs(frame()))
+
+            artwork.show("one", initial)
+            measureExactly(artwork, 256, 256)
+            activity.getSharedPreferences("preferences", 0).edit().putBoolean("reduceMotion", false).apply()
+            artwork.setRecordPlaying(true)
+            val album = frame()
+            assertEquals(initial.getPixel(139, 128), album.getPixel(139, 128))
+            tick(62)
+            assertTrue(album.sameAs(frame()))
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test fun reducedMotionAndRapidArtworkChangesRetireOldLayers() {

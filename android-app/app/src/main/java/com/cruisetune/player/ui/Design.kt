@@ -2,7 +2,10 @@ package com.cruisetune.player.ui
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.view.Gravity
 import android.os.Build
 import android.provider.Settings
 import android.view.View
@@ -15,39 +18,58 @@ import androidx.core.view.ViewCompat
 import com.cruisetune.player.R
 import android.content.res.ColorStateList
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 object Design {
-    var background = Color.rgb(16, 20, 24); private set
-    var panel = Color.rgb(27, 33, 39); private set
-    var selectedSurface = Color.rgb(58, 52, 44); private set
-    var raised = Color.rgb(40, 47, 53); private set
-    /** Explicit inactive progress track; it must remain visible against the panel in both themes. */
-    var progressTrack = Color.rgb(108, 119, 125); private set
-    var progressTrackDisabled = Color.rgb(76, 87, 93); private set
-    var text = Color.rgb(245, 243, 238); private set
-    var secondary = Color.rgb(179, 187, 190); private set
-    var accent = Color.rgb(221, 187, 132); private set
-    var danger = Color.rgb(255, 139, 128); private set
     var light = false; private set
     var highContrast = false; private set
     var reduceTransparency = false; private set
+
+    private const val NIGHT_BACKGROUND = 0xFF0C111E.toInt()
+    val background get() = if (light) 0xFFEBEFF6.toInt() else NIGHT_BACKGROUND
+    val panel get() = if (light) Color.WHITE else 0xFF151E2F.toInt()
+    val selectedSurface get() = if (light) 0xFFFFEDE2.toInt() else 0xFF33282B.toInt()
+    val raised get() = if (light) 0xFFEAEEF6.toInt() else 0xFF222E45.toInt()
+    val transport get() = if (light) Color.WHITE else 0xFF232E44.toInt()
+    val divider get() = if (light) 0xFFDFE5EF.toInt() else 0xFF2A3549.toInt()
+    val text get() = if (light) 0xFF13213A.toInt() else 0xFFF5F7FF.toInt()
+    val secondary get() = when {
+        highContrast -> text
+        light -> 0xFF46546D.toInt()
+        else -> 0xFFB5C1D5.toInt()
+    }
+    val muted get() = when {
+        highContrast -> text
+        light -> 0xFF52617A.toInt()
+        else -> 0xFFA3B0C8.toInt()
+    }
+    // Text on a tinted surface needs a different orange from a solid control.
+    val accent get() = if (light) 0xFFAE380F.toInt() else 0xFFFFAB79.toInt()
+    val primary get() = if (light) 0xFFCF4214.toInt() else 0xFFFF9963.toInt()
+    val onAccent get() = if (light) Color.WHITE else 0xFF241207.toInt()
+    val danger get() = if (light) 0xFFB42318.toInt() else 0xFFFF8B80.toInt()
+
+    val progressFill get() = when {
+        !highContrast -> primary
+        light -> 0xFF852603.toInt()
+        else -> 0xFFFFBA8C.toInt()
+    }
+    val progressTrack get() = when {
+        highContrast && light -> 0xFF8495AC.toInt()
+        highContrast -> 0xFF5A6C88.toInt()
+        light -> 0xFF74839D.toInt()
+        else -> 0xFF65758F.toInt()
+    }
+    val progressTrackDisabled get() = if (light) 0xFFB9C4D7.toInt() else 0xFF414F66.toInt()
+
     fun configure(light: Boolean, contrast: Boolean, solid: Boolean) {
         this.light = light
-        highContrast = contrast; reduceTransparency = solid
-        background = Color.parseColor(if (light) "#F2F0EB" else "#101418")
-        panel = Color.parseColor(if (light) "#FFFFFF" else "#1B2127")
-        selectedSurface = Color.parseColor(if(light) "#F6E9D3" else "#3A342C")
-        raised = Color.parseColor(if (light) "#E2E2DD" else "#282F35")
-        progressTrack = Color.parseColor(if (light) "#687277" else "#6C777D")
-        progressTrackDisabled = Color.parseColor(if (light) "#A7AFB1" else "#4C575D")
-        text = Color.parseColor(if (light) "#161B20" else "#F5F3EE")
-        secondary = if (contrast) text else Color.parseColor(if (light) "#565F65" else "#B3BBBE")
-        accent = Color.parseColor(if (light) "#815815" else "#DDBB84")
-        danger = Color.parseColor(if (light) "#B42318" else "#FF8B80")
+        highContrast = contrast
+        reduceTransparency = solid
     }
     fun Context.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    fun surface(color: Int, radius: Float = 24f, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(if (reduceTransparency || highContrast) color else (color and 0x00ffffff) or (248 shl 24)); cornerRadius = radius
+    fun surface(color: Int, radius: Float = 24f, stroke: Int? = null, opaque: Boolean = false) = GradientDrawable().apply {
+        setColor(if (opaque || reduceTransparency || highContrast) color else (color and 0x00ffffff) or (248 shl 24)); cornerRadius = radius
         if (stroke != null || highContrast) setStroke(1, stroke ?: secondary)
     }
     fun reducedMotion(context: Context): Boolean {
@@ -55,7 +77,7 @@ object Design {
     }
     fun applySystemBars(window: Window) {
         window.statusBarColor = background
-        window.navigationBarColor = if (Build.VERSION.SDK_INT >= 26) background else Color.rgb(16, 20, 24)
+        window.navigationBarColor = if (Build.VERSION.SDK_INT >= 26) background else NIGHT_BACKGROUND
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light && Build.VERSION.SDK_INT >= 26
@@ -88,9 +110,17 @@ object Design {
 }
 
 /** High-frequency touch controls use immediate state feedback, without scale animations. */
-class TouchButton(context: Context, label: String, private val emphasized: Boolean = false, private val destructive: Boolean = false) : androidx.appcompat.widget.AppCompatTextView(context) {
+class TouchButton(
+    context: Context,
+    label: String,
+    private val emphasized: Boolean = false,
+    private val destructive: Boolean = false,
+    private val style: Style = Style.RAISED,
+) : androidx.appcompat.widget.AppCompatTextView(context) {
+    enum class Style { RAISED, TRANSPORT, PLAIN, STATUS, TAB }
     private var selection: Boolean? = null
     private var appearanceReady = false
+    private val usePressedFill = emphasized && style == Style.TRANSPORT && Design.light
     init {
         text = label; textSize = 22f; includeFontPadding = false
         gravity = android.view.Gravity.CENTER
@@ -105,20 +135,64 @@ class TouchButton(context: Context, label: String, private val emphasized: Boole
     private fun refreshAppearance() {
         if (!appearanceReady) return
         val selected = selection == true
-        setTextColor(when {
-            destructive -> Design.danger
-            emphasized -> Design.background
-            selected -> Design.accent
-            else -> Design.text
-        })
         val fill = when {
-            emphasized -> Design.accent
+            emphasized -> Design.primary
+            style == Style.TAB -> Color.TRANSPARENT
             selected -> Design.selectedSurface
+            style == Style.PLAIN || style == Style.STATUS -> Color.TRANSPARENT
+            style == Style.TRANSPORT -> Design.transport
             else -> Design.raised
         }
-        background = Design.surface(fill, 20 * resources.displayMetrics.density,
-            if (selected || hasFocus()) Design.accent else null)
-        alpha = if (!isEnabled) .42f else if (isPressed) .78f else 1f
+        val density = resources.displayMetrics.density
+        val outline = if (selected && style != Style.TAB) Design.accent else null
+        val face = Design.surface(fill, 20 * density, outline, opaque = true)
+        if (usePressedFill) {
+            face.setColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_enabled, android.R.attr.state_pressed), intArrayOf()),
+                intArrayOf(Design.accent, Design.primary)
+            ))
+        }
+        background = if (hasFocus()) focusedBackground(face, density) else face
+        if (style == Style.TAB) {
+            foreground = if (selected) {
+                LayerDrawable(arrayOf(Design.surface(Design.primary, 2 * density, opaque = true))).apply {
+                    setLayerSize(0, (50 * density).toInt(), (4 * density).toInt())
+                    setLayerGravity(0, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM)
+                }
+            } else null
+        }
+        updateFeedback()
+    }
+    private fun focusedBackground(face: GradientDrawable, density: Float): Drawable {
+        val width = (2 * density).roundToInt()
+        if (!emphasized) {
+            face.setStroke(width, Design.text)
+            return face
+        }
+        // Contrast the outer ring with the panel and the inner edge with the solid button.
+        face.cornerRadius = 20 * density - width
+        face.setStroke(width, Design.onAccent)
+        return LayerDrawable(arrayOf(Design.surface(Design.text, 20 * density, opaque = true), face)).apply {
+            setLayerInset(1, width, width, width, width)
+        }
+    }
+    private fun updateFeedback() {
+        val statusOnly = style == Style.STATUS && !isEnabled
+        val ink = when {
+            statusOnly -> Design.muted
+            destructive -> Design.danger
+            emphasized -> Design.onAccent
+            style == Style.TAB -> if (selection == true) Design.text else Design.secondary
+            selection == true -> Design.accent
+            else -> Design.text
+        }
+        if (currentTextColor != ink) setTextColor(ink)
+        alpha = when {
+            statusOnly -> 1f
+            !isEnabled -> .42f
+            isPressed && !usePressedFill -> .78f
+            else -> 1f
+        }
     }
     fun selectedState(selected: Boolean) {
         if (selection == selected) return
@@ -128,7 +202,7 @@ class TouchButton(context: Context, label: String, private val emphasized: Boole
     }
     override fun drawableStateChanged() {
         super.drawableStateChanged()
-        if (appearanceReady) alpha = if (!isEnabled) .42f else if (isPressed) .78f else 1f
+        if (appearanceReady) updateFeedback()
     }
     override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect); refreshAppearance()
@@ -166,59 +240,26 @@ class BoundedControlRow(context: Context, private val maximumDp: Int) : android.
     }
 }
 
-/** Quiet code-drawn cover fallback. No animated background or network placeholder artwork. */
-class CoverView(context: Context) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+internal class CoverView(context: Context, private val bitmap: Bitmap) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clip = Path()
     private val rect = RectF()
-    private var gradient: Shader? = null
-    private var bitmap: Bitmap? = null
-    var seed: Int = 0; set(value) { field = value; rebuildGradient(); invalidate() }
-    init { contentDescription = "当前歌曲封面" }
-    fun artwork(value: Bitmap?) { bitmap = value; invalidate() }
-    private fun rebuildGradient() {
-        if (width <= 0 || height <= 0) return
-        val hue = ((seed.toLong().and(0xffffffffL) % 46) + 16).toFloat()
-        gradient = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), Color.HSVToColor(floatArrayOf(hue, .40f, .82f)), Color.rgb(50, 59, 67), Shader.TileMode.CLAMP)
-    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         val radius = min(w, h) * .1f
-        clip.reset(); rect.set(0f, 0f, w.toFloat(), h.toFloat()); clip.addRoundRect(rect, radius, radius, Path.Direction.CW)
-        rebuildGradient()
+        clip.reset()
+        clip.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, Path.Direction.CW)
+        val scale = maxOf(w.toFloat() / bitmap.width, h.toFloat() / bitmap.height)
+        val bw = bitmap.width * scale
+        val bh = bitmap.height * scale
+        rect.set((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2)
     }
+
     override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat()
-        canvas.save(); canvas.clipPath(clip)
-        bitmap?.let {
-            val scale = maxOf(w / it.width, h / it.height)
-            val bw = it.width * scale; val bh = it.height * scale
-            paint.shader = null
-            rect.set((w - bw) / 2, (h - bh) / 2, (w + bw) / 2, (h + bh) / 2)
-            canvas.drawBitmap(it, null, rect, paint)
-        } ?: run {
-            paint.shader = gradient
-            canvas.drawRect(0f, 0f, w, h, paint); paint.shader = null
-            canvas.translate(w * .55f, h * .51f)
-            paint.color = Color.rgb(28, 32, 36)
-            canvas.drawCircle(0f, 0f, w * .43f, paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = w * .004f
-            paint.color = Color.argb(60, 244, 223, 189)
-            for (i in 0..10) canvas.drawCircle(0f, 0f, w * (.21f + i * .019f), paint)
-            paint.style = Paint.Style.FILL
-            paint.color = Color.rgb(228, 192, 140)
-            canvas.drawCircle(0f, 0f, w * .17f, paint)
-            paint.color = Color.rgb(28, 32, 36)
-            canvas.drawCircle(0f, 0f, w * .032f, paint)
-            paint.color = Color.rgb(249, 241, 219)
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeWidth = w * .025f
-            canvas.drawLine(-w * .43f, -h * .38f, -w * .43f, -h * .02f, paint)
-            canvas.drawLine(-w * .43f, -h * .02f, -w * .32f, h * .16f, paint)
-            paint.strokeWidth = w * .055f
-            canvas.drawLine(-w * .33f, h * .14f, -w * .30f, h * .19f, paint)
-        }
+        canvas.save()
+        canvas.clipPath(clip)
+        canvas.drawBitmap(bitmap, null, rect, paint)
         canvas.restore()
     }
 }

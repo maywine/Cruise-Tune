@@ -213,11 +213,17 @@ class MainActivity : CruiseActivity() {
             }
         }
     }
+    override fun onResume() {
+        super.onResume()
+        screen.details?.setRecordPlaying(controller?.isPlaying == true)
+    }
+
     private fun buildScreen() {
         detailsBack.isEnabled = detailsExpanded
         screen = PlayerScreen(this, detailsExpanded, ::selectTrack) {
             TrackDetailsView(this, ::toggleLyrics, ::keepCurrentOffline, ::togglePlaybackOrder, ::toggleQueueLoop)
         }
+        screen.stylePlaybackPanel(showingLyrics)
         screen.banner.setOnClickListener { showPlaybackStatus() }
         screen.sources.setOnClickListener { showSources() }
         screen.settings.setOnClickListener { settingsPanel.show() }
@@ -441,12 +447,6 @@ class MainActivity : CruiseActivity() {
         screen.welcome.visibility=if(onboarding)View.VISIBLE else View.GONE
         screen.playerBody.visibility=if(onboarding)View.GONE else View.VISIBLE
         screen.footer.visibility=screen.playerBody.visibility
-        if(screen.banner.isClickable==onboarding) {
-            screen.banner.isClickable=!onboarding
-            screen.banner.isFocusable=!onboarding
-            val icon=if(onboarding)null else screen.statusIcon()
-            screen.banner.setCompoundDrawablesRelative(icon,null,null,null)
-        }
         val item = c.currentMediaItem
         val id = item?.mediaId
         val track = currentTrack()
@@ -492,16 +492,20 @@ class MainActivity : CruiseActivity() {
         updatePlaybackAction(playbackAction())
         screen.previous.isEnabled = c.mediaItemCount > 0
         screen.next.isEnabled = c.hasNextMediaItem()
-        screen.banner.updateText(c.sessionExtras.getString("recoveryStatus") ?: c.sessionExtras.getString("error") ?: when {
-            c.playerError != null -> readableError(c.playerError?.cause ?: c.playerError!!)
+        val extras = c.sessionExtras
+        val notice = extras.getString("recoveryStatus") ?: extras.getString("error")
+        val error = c.playerError
+        val message = notice ?: when {
+            error != null -> readableError(error.cause ?: error)
             c.playWhenReady && c.playbackState == Player.STATE_BUFFERING -> "正在缓冲"
             c.isPlaying -> "正在播放"
             item != null && c.playbackState == Player.STATE_ENDED -> "播放结束"
             onboarding -> "Cruise Tune"
             item != null -> "继续上次播放 · ${time(c.currentPosition)}"
             else -> "继续你的旅程"
-        })
-        screen.banner.contentDescription = if(onboarding)screen.banner.text else "播放状态：${screen.banner.text}，点按查看完整详情"
+        }
+        val failed = if (notice != null) extras.getBoolean(PlaybackService.STATUS_FAILED) else error != null
+        screen.updateStatus(message, onboarding, failed)
         renderDetails()
         settingsPanel.updateStorage()
         screen.adapter.updatePlayback(id, trackPlayback(c))
@@ -519,6 +523,7 @@ class MainActivity : CruiseActivity() {
             it.update(metadata?.artist?.toString(),metadata?.albumTitle?.toString(),showingLyrics,state,
                 displayedPosition(),track != null,offline,cacheStatus.text)
             val available = (c?.mediaItemCount ?: 0)>0
+            it.setRecordPlaying(c?.isPlaying == true)
             it.updateOrder(c?.sessionExtras?.getBoolean("shuffled")==true,available,switchingOrder)
             it.updateRepeat(pendingRepeatMode ?: c?.repeatMode ?: Player.REPEAT_MODE_OFF,available,switchingRepeat)
         }
@@ -580,6 +585,7 @@ class MainActivity : CruiseActivity() {
     private fun currentMetadata() = app.playbackMetadata.value.forTrack(controller?.currentMediaItem?.mediaId)
     private fun toggleLyrics() {
         showingLyrics=!showingLyrics
+        screen.stylePlaybackPanel(showingLyrics)
         app.preferences.edit().putBoolean("showLyrics",showingLyrics).apply()
         renderPlayer()
     }
@@ -850,6 +856,7 @@ class MainActivity : CruiseActivity() {
                 app.preferences.edit().putBoolean(key, checked).apply()
                 if (key in listOf("dayMode","highContrast","reduceTransparency")) refreshAppearance()
                 else if(key=="reduceMotion") {
+                    screen.details?.setRecordPlaying(controller?.isPlaying == true)
                     panels.keys.toList().filter { it.isShowing }.forEach(::stylePanel)
                 }
             }

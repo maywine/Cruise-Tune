@@ -18,7 +18,7 @@ internal fun SeekBar.styleForPlayback() {
         cornerRadius = thickness / 2f
         setColor(tint(color))
     }
-    val progress = ClipDrawable(rail(Design.accent), Gravity.START, ClipDrawable.HORIZONTAL)
+    val progress = ClipDrawable(rail(Design.progressFill), Gravity.START, ClipDrawable.HORIZONTAL)
     progressDrawable = LayerDrawable(arrayOf(rail(Design.progressTrack), progress)).apply {
         setId(0, android.R.id.background)
         setId(1, android.R.id.progress)
@@ -29,8 +29,10 @@ internal fun SeekBar.styleForPlayback() {
     }
     thumb = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
-        setSize(context.dp(18), context.dp(18))
-        setColor(tint(Design.accent))
+        // Separate the two colored rails at the current position even in grayscale.
+        setSize(context.dp(22), context.dp(22))
+        setStroke(context.dp(2), Design.panel)
+        setColor(tint(Design.progressFill))
     }
     splitTrack = false
     setPadding(context.dp(10), 0, context.dp(10), 0)

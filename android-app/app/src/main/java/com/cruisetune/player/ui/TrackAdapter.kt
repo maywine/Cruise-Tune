@@ -71,10 +71,14 @@ class TrackAdapter(private val compact: Boolean = false, private val select: (Tr
         val track = getItem(position); val selected = track.id == currentId
         val missing = track.id in missingIds
         holder.title.text = if (missing) "云端失效 · ${track.title}" else track.title
-        val highlight = if (missing || playback == TrackPlayback.FAILED) Design.danger else Design.accent
+        val failed = missing || playback == TrackPlayback.FAILED
+        val highlight = if (failed) Design.danger else Design.accent
         holder.title.setTextColor(if (selected) highlight else Design.text)
         holder.stripe.visibility = if (selected) View.VISIBLE else View.INVISIBLE
-        holder.stripe.background = Design.surface(highlight, holder.row.context.dp(2).toFloat())
+        holder.stripe.background = Design.surface(
+            if (failed) Design.danger else Design.primary,
+            holder.row.context.dp(2).toFloat(), opaque = true
+        )
         holder.icon.visibility = if (selected && !missing) View.VISIBLE else View.GONE
         holder.number.visibility = if (selected && !missing) View.GONE else View.VISIBLE
         if (selected) {
@@ -82,10 +86,10 @@ class TrackAdapter(private val compact: Boolean = false, private val select: (Tr
             holder.icon.setColorFilter(highlight)
         }
         holder.number.text = if (missing) "!" else (position + 1).toString().padStart(2, '0')
-        holder.number.setTextColor(if (missing) Design.danger else Design.secondary)
+        holder.number.setTextColor(if (missing) Design.danger else Design.muted)
         val format = track.relativePath.substringAfterLast('.', "音频").uppercase()
         holder.subtitle.text = "${if (track.localUri.isNotEmpty()) "本地" else "夸克网盘"}  ·  $format"
-        holder.row.background = Design.surface(if (selected) Design.selectedSurface else Design.panel, holder.row.context.dp(16).toFloat())
+        holder.row.background = Design.surface(if (selected) Design.selectedSurface else Design.panel, holder.row.context.dp(16).toFloat(), opaque = true)
         val attrs = holder.row.context.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
         holder.row.foreground = attrs.getDrawable(0); attrs.recycle()
         holder.row.contentDescription = "${track.title}，${holder.subtitle.text}${if (missing) "，云端文件已失效" else ""}${if (selected) "，当前歌曲，${playback.label}" else ""}"

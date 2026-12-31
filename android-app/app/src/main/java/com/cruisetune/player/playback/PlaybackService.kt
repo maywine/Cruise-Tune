@@ -41,6 +41,7 @@ class PlaybackService : MediaLibraryService() {
         const val REMOVE_SOURCE = "cruise.remove_source"
         const val DISCONNECT_TOKEN = "cruise.disconnect_token"
         const val DASHBOARD_RECHECK = "cruise.dashboard_recheck"
+        internal const val STATUS_FAILED = "statusFailed"
     }
     private val app get() = application as CruiseApplication
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -76,7 +77,8 @@ class PlaybackService : MediaLibraryService() {
     private val recovery get() = recoveryTasks.attempt
     private var automaticPlaybackChange = false
     private var prepareAfterManualSeek = false
-    private var recoveryNotice: String? = null
+    private data class RecoveryNotice(val text: String, val failed: Boolean = false)
+    private var recoveryNotice: RecoveryNotice? = null
     private var clearRecoveryNoticeOnProgress = false
     private val prefetch by lazy { LookAheadPrefetch(scope, app.media::isPrefetchComplete, app.media::prefetchAttempt,
         android.os.SystemClock::elapsedRealtime, report = { message ->
@@ -309,7 +311,7 @@ class PlaybackService : MediaLibraryService() {
     }
     private fun snapshot() = PlaybackSnapshot(revision, entries, player.currentMediaItemIndex.coerceAtLeast(0), if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition.coerceAtLeast(0), persistedIntent, player.repeatMode, shuffled)
     private fun persist() { if (!applying && entries.isNotEmpty()) save(snapshot()) }
-    private fun updateExtras(error: String? = null) {
+    private fun updateExtras(message: String? = null, isError: Boolean = true) {
         val extras = Bundle().apply {
             putBoolean("shuffled", shuffled)
             if (entries.isNotEmpty()) queueSort?.let { putString("queueSort", it.name) }
@@ -317,9 +319,12 @@ class PlaybackService : MediaLibraryService() {
             if (packageName.endsWith(".authcheck")) putString("prefetchGate", prefetchGate)
             (capacityMessage ?: prefetchMessage)?.let { putString("prefetchStatus", it) }
             if (missingTrackIds.isNotEmpty()) putStringArrayList("missingTrackIds", ArrayList(missingTrackIds))
-            recoveryNotice?.let { putString("recoveryStatus", it) }
-            val message = error ?: player.playerError?.let { readableError(it.cause ?: it) }
-            message?.let { putString("error", it) }
+            // The legacy "error" field also carries confirmations. Recovery takes display priority.
+            val notice = recoveryNotice
+            notice?.let { putString("recoveryStatus", it.text) }
+            val detail = message ?: player.playerError?.let { readableError(it.cause ?: it) }
+            detail?.let { putString("error", it) }
+            if (notice != null || detail != null) putBoolean(STATUS_FAILED, notice?.failed ?: isError)
         }
         session.setSessionExtras(extras)
     }
@@ -365,7 +370,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun retryRecoveryNetworkFailure(error: PlaybackException, attempt: PlaybackRecoveryTasks.Attempt) {
         attempt.networkFailures = (attempt.networkFailures + 1).coerceAtMost(5)
-        recoveryNotice = "正在缓冲"
+        recoveryNotice = RecoveryNotice("正在缓冲")
         updateExtras()
         scheduleRecoveryAction(attempt.track, error, NetworkRetry.delayMs(attempt.networkFailures), action = ::restartRecovery)
     }
@@ -415,7 +420,7 @@ class PlaybackService : MediaLibraryService() {
                 cancelPrefetch()
                 stallTracker.reset()
                 recoveryTasks.begin(track, player.currentPosition.coerceAtLeast(0))
-                recoveryNotice = if (stalled) "播放进度未前进，正在重新读取（1/1）" else "缓存读取异常，正在重新读取（1/1）"
+                recoveryNotice = RecoveryNotice(if (stalled) "播放进度未前进，正在重新读取（1/1）" else "缓存读取异常，正在重新读取（1/1）")
                 restartRecovery()
             } else if (!stalled) {
                 skipFailedTrack(track)
@@ -425,7 +430,7 @@ class PlaybackService : MediaLibraryService() {
                 player.stop()
                 persistedIntent = false
                 persist()
-                recoveryNotice = "播放未能恢复，请手动重试或切换歌曲"
+                recoveryNotice = RecoveryNotice("播放未能恢复，请手动重试或切换歌曲", failed = true)
                 updateExtras()
             }
         }
@@ -445,11 +450,14 @@ class PlaybackService : MediaLibraryService() {
             if (next == null) {
                 if (player.playbackState != Player.STATE_IDLE) player.stop()
                 player.pause(); persistedIntent = false
-                recoveryNotice = if (missing) "云端歌曲已失效，没有可继续播放的歌曲" else "没有可继续播放的歌曲，请检查文件后重试"
+                recoveryNotice = RecoveryNotice(
+                    if (missing) "云端歌曲已失效，没有可继续播放的歌曲" else "没有可继续播放的歌曲，请检查文件后重试",
+                    failed = true
+                )
             } else {
                 cancelPrefetch()
                 player.seekTo(next, 0); prepareAndPlay()
-                recoveryNotice = if (missing) "已跳过云端失效的歌曲" else "已跳过无法播放的歌曲"
+                recoveryNotice = RecoveryNotice(if (missing) "已跳过云端失效的歌曲" else "已跳过无法播放的歌曲")
                 clearRecoveryNoticeOnProgress = true
             }
         } finally { automaticPlaybackChange = false }
@@ -469,7 +477,7 @@ class PlaybackService : MediaLibraryService() {
         // Keep the current load (and its network retries) until progress, a file error or user action.
         if (attempt.rebuilding || !player.isPlaying || player.currentPosition < attempt.position + 1500) return
         attempt.rebuilding = true
-        recoveryNotice = "已恢复播放，正在重建当前歌曲缓存"; updateExtras()
+        recoveryNotice = RecoveryNotice("已恢复播放，正在重建当前歌曲缓存"); updateExtras()
         recoveryTasks.repair {
             try {
                 prefetch.cancelAndJoin()
@@ -478,7 +486,7 @@ class PlaybackService : MediaLibraryService() {
                     repair = { app.media.repairStreaming(attempt.track, attempt.bypass) },
                     onRetry = { error ->
                         if (recovery === attempt) {
-                            recoveryNotice = if (error is CacheStorageUnavailable) "播放中，等待缓存空间" else "播放中，缓存稍后重试"
+                            recoveryNotice = RecoveryNotice(if (error is CacheStorageUnavailable) "播放中，等待缓存空间" else "播放中，缓存稍后重试")
                             updateExtras(); maybePrefetch()
                         }
                     },
@@ -490,7 +498,7 @@ class PlaybackService : MediaLibraryService() {
             catch (_: Exception) {
                 if (recovery === attempt) {
                     // The uncached playback can continue even if the background replacement fails.
-                    recoveryNotice = "已恢复播放，缓存修复未完成"; updateExtras()
+                    recoveryNotice = RecoveryNotice("已恢复播放，缓存修复未完成"); updateExtras()
                     maybePrefetch()
                 }
             }
@@ -541,7 +549,7 @@ class PlaybackService : MediaLibraryService() {
             (offlineRequests + app.media.downloadManager.currentDownloads.filter { it.request.uri.lastPathSegment in removedIds }.map { it.request.id })
                 .forEach { app.media.downloadManager.removeDownload(it) }
             if (remaining.playIntent) prepareAndPlay()
-            updateExtras("已移除本机音乐来源")
+            updateExtras("已移除本机音乐来源", isError = false)
         } finally { applying = false; persist() }
     }
     private suspend fun toggleShuffle() {
@@ -672,7 +680,7 @@ class PlaybackService : MediaLibraryService() {
                         if (app.preferences.getString("quarkDirectAccount",null) == account) withContext(Dispatchers.IO) {
                             check(app.preferences.edit().remove("quarkDirectAccount").commit())
                         }
-                        updateExtras("已清除本机 Token 授权")
+                        updateExtras("已清除本机 Token 授权", isError = false)
                     }
                     RETRY -> { cancelRecovery(); recoveryPolicy.reset(); cancelPrefetch(); prepareAndPlay(restartCurrent = true); updateExtras() }
                     DASHBOARD_RECHECK -> { syncDashboard(); dashboard.requestResend() }

@@ -72,6 +72,9 @@ class PlaybackRecoveryServiceTest {
             assertEquals(tracks.map { it.id }, (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
             assertEquals(repeatMode, player.repeatMode)
             assertEquals(3, app.database.tracks(null).size)
+            val session = ReflectionHelpers.getField<MediaLibrarySession>(service.get(), "session")
+            assertNotNull(session.sessionExtras.getString("recoveryStatus"))
+            assertTrue(session.sessionExtras.getBoolean(PlaybackService.STATUS_FAILED))
         } finally { service.destroy() }
     }
     @Test fun pauseBeforeTheQueuedFailureHandlerPreventsAutomaticSkippingOrResume() {
@@ -110,10 +113,12 @@ class PlaybackRecoveryServiceTest {
             player.repeatMode = Player.REPEAT_MODE_ALL
             player.play()
             service.get().injectSourceError(ConfirmedRemoteFileMissing())
+            val session = ReflectionHelpers.getField<MediaLibrarySession>(service.get(), "session")
+            assertTrue(session.sessionExtras.getBoolean(PlaybackService.STATUS_FAILED))
             await("Confirmed missing file should advance to the cached next song") { player.currentMediaItemIndex == 1 && player.isPlaying }
             assertEquals(tracks.map { it.id }, (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
             assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
-            val session = ReflectionHelpers.getField<MediaLibrarySession>(service.get(), "session")
+            assertFalse(session.sessionExtras.getBoolean(PlaybackService.STATUS_FAILED))
             assertEquals(listOf(tracks[0].id), session.sessionExtras.getStringArrayList("missingTrackIds"))
         } finally { service.destroy() }
     }

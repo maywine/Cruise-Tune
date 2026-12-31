@@ -19,12 +19,18 @@ import com.cruisetune.player.core.OfflineState
 import com.cruisetune.player.ui.Design.dp
 import kotlin.math.min
 
-/** Artwork stays still; only newly selected artwork fades over the current presentation. */
+/** Only the current fallback record can turn. Earlier layers stay frozen during a crossfade. */
 internal class ArtworkSwitcher(context: Context) : FrameLayout(context) {
     private var trackId: String? = null
     private var bitmap: Bitmap? = null
     private var initialized = false
     private val easing = PathInterpolatorCompat.create(.23f, 1f, .32f, 1f)
+
+    private var turntable: TurntableView? = null
+
+    fun setRecordPlaying(playing: Boolean) {
+        turntable?.setPlaying(playing && trackId != null)
+    }
 
     fun show(track: String?, value: Bitmap?) {
         if (initialized && trackId == track && bitmap === value) return
@@ -32,7 +38,11 @@ internal class ArtworkSwitcher(context: Context) : FrameLayout(context) {
         initialized = true; trackId = track; bitmap = value
         // Freezing existing layer alphas preserves the visible blend during rapid skipping.
         for (i in 0 until childCount) getChildAt(i).animate().cancel()
-        val incoming = CoverView(context).apply { seed = track?.hashCode() ?: 0; artwork(value) }
+        turntable?.setPlaying(false)
+        val incoming = if (value != null) CoverView(context, value)
+            else TurntableView(context, track?.hashCode() ?: 0)
+        turntable = incoming as? TurntableView
+        incoming.contentDescription = "当前歌曲封面"
         incoming.alpha = if (animate) 0f else 1f
         addView(incoming, LayoutParams(-1, -1))
         fun retireOldLayers() {
@@ -98,13 +108,18 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
     private val metadata = LinearLayout(context).apply { orientation=if(sharedMetadataRow)HORIZONTAL else VERTICAL;gravity=Gravity.CENTER }
     private val separator = Design.label(context, "  ·  ", 18f, Design.secondary)
     private val actionRow = LinearLayout(context)
-    private val artistLabel = Design.label(context, "", 20f).apply {
+    private val artistLabel = Design.label(context, "", 20f, Design.secondary).apply {
         id=R.id.player_artist;gravity=Gravity.CENTER;minLines=1;maxLines=1;ellipsize=TextUtils.TruncateAt.END;visibility=INVISIBLE
     }
     private val albumLabel = Design.label(context, "", 18f, Design.secondary).apply {
         id=R.id.player_album;gravity=Gravity.CENTER;minLines=1;maxLines=1;ellipsize=TextUtils.TruncateAt.END;visibility=INVISIBLE
     }
-    private fun actionButton(viewId: Int, label: String, action: () -> Unit) = TouchButton(context, label).apply {
+    private fun actionButton(
+        viewId: Int,
+        label: String,
+        action: () -> Unit,
+        style: TouchButton.Style = TouchButton.Style.PLAIN,
+    ) = TouchButton(context, label, style = style).apply {
         id = viewId
         minHeight = context.dp(48)
         setPadding(actionHorizontalPadding, context.dp(4), actionHorizontalPadding, context.dp(4))
@@ -114,7 +129,7 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
     }
 
     private val mode = actionButton(R.id.player_lyrics_toggle, "歌词", toggleLyrics)
-    private val offline = actionButton(R.id.player_offline, "保留离线", keepOffline)
+    private val offline = actionButton(R.id.player_offline, "保留离线", keepOffline, TouchButton.Style.STATUS)
     private val order = actionButton(R.id.player_order_toggle, "顺序", toggleOrder)
     private val repeat = actionButton(R.id.player_repeat_toggle, "循环", toggleRepeat)
 
@@ -190,6 +205,7 @@ internal class TrackDetailsView(context: Context, toggleLyrics: () -> Unit, keep
     }
 
     fun showArtwork(track: String?, bitmap: Bitmap?) = artwork.show(track, bitmap)
+    fun setRecordPlaying(playing: Boolean) = artwork.setRecordPlaying(playing)
 
     private fun updateModeLabels() {
         order.updateText(when {

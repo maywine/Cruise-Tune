@@ -1,6 +1,10 @@
 package com.cruisetune.player.ui
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -51,14 +55,14 @@ internal class PlayerScreen(
     val queueTab = tab("队列")
     val libraryTab = tab("曲库")
     val sort =
-        TouchButton(context, "排序").apply {
+        tab("排序").apply {
             id = R.id.player_sort
-            minHeight = dp(tabHeight)
             textSize = 18f
             setPadding(dp(4), 0, dp(4), 0)
-            maxLines = 1
         }
     val details = if (detailsExpanded || spec.inlineDetails) makeDetails() else null
+    private enum class BannerStyle { NORMAL, FAILED, WELCOME }
+    private var bannerStyle = BannerStyle.NORMAL
     val banner =
         Design.label(context, "继续你的旅程", if (compact) 16f else 18f, Design.accent).apply {
             id = R.id.player_status
@@ -66,10 +70,11 @@ internal class PlayerScreen(
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER_VERTICAL
             minHeight = dp(if (compact) 56 else 44)
+            isClickable = true
             isFocusable = true
             contentDescription = "播放状态，点按查看详情"
             compoundDrawablePadding = dp(6)
-            setCompoundDrawablesRelative(statusIcon(), null, null, null)
+            setCompoundDrawablesRelative(statusIcon(bannerStyle), null, null, null)
         }
     val title =
         Design.label(context, "让旅途有音乐", if (compact) 22f else 28f, bold = true).apply {
@@ -79,7 +84,7 @@ internal class PlayerScreen(
             letterSpacing = -.015f
         }
     val format =
-        Design.label(context, "", if (compact) 15f else 18f, Design.accent).apply {
+        Design.label(context, "", if (compact) 15f else 18f, Design.secondary).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -91,7 +96,7 @@ internal class PlayerScreen(
             contentDescription = "播放进度"
             styleForPlayback()
         }
-    val elapsed = Design.label(context, "0:00", if (compact) 16f else 18f, Design.secondary)
+    val elapsed = Design.label(context, "0:00", if (compact) 16f else 18f)
     // Keep the time row height stable when the unknown-duration label is longer
     // than a formatted timestamp; this prevents it from squeezing lyric content.
     val duration =
@@ -115,19 +120,21 @@ internal class PlayerScreen(
         }
     val empty = TouchButton(context, "添加音乐目录").apply { textSize = if (compact) 18f else 22f }
     val previous =
-        TouchButton(context, "上一首").apply {
+        TouchButton(context, "上一首", style = TouchButton.Style.TRANSPORT).apply {
             id = R.id.player_previous
             textSize = if (compact) 18f else 22f
         }
     val next =
-        TouchButton(context, "下一首").apply {
+        TouchButton(context, "下一首", style = TouchButton.Style.TRANSPORT).apply {
             id = R.id.player_next
             textSize = if (compact) 18f else 22f
         }
-    val play = TouchButton(context, "播放", true).apply { id = R.id.player_play }
+    val play = TouchButton(context, "播放", emphasized = true, style = TouchButton.Style.TRANSPORT).apply {
+        id = R.id.player_play
+    }
 
     private fun headerButton(label: String) =
-        TouchButton(context, label).apply {
+        TouchButton(context, label, style = TouchButton.Style.PLAIN).apply {
             textSize = if (compact) 18f else 22f
             minHeight = dp(headerHeight)
             setPadding(dp(8), 0, dp(8), 0)
@@ -135,12 +142,18 @@ internal class PlayerScreen(
         }
 
     private fun tab(label: String) =
-        TouchButton(context, label).apply {
+        TouchButton(context, label, style = TouchButton.Style.TAB).apply {
             minHeight = dp(tabHeight)
             textSize = 20f
             setPadding(dp(8), 0, dp(8), 0)
             maxLines = 1
         }
+
+    private val now = nowPlaying()
+
+    fun stylePlaybackPanel(lyrics: Boolean) {
+        now.background = playbackSurface(dp(24).toFloat(), lyrics && details != null)
+    }
 
     init {
         val pad = dp(if (compact) 12 else 20)
@@ -151,7 +164,6 @@ internal class PlayerScreen(
         BottomClearance.applyTo(root)
         addHeader()
         playerBody.orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        val now = nowPlaying()
         val playbackColumn =
             if (spec.landscape)
                 LinearLayout(context).apply {
@@ -176,9 +188,29 @@ internal class PlayerScreen(
         welcome.visibility = View.GONE
     }
 
-    fun statusIcon() =
-        ContextCompat.getDrawable(context, android.R.drawable.ic_dialog_info)?.mutate()?.apply {
-            setTint(Design.accent)
+    fun updateStatus(message: String, onboarding: Boolean, failed: Boolean) {
+        banner.updateText(message)
+        banner.contentDescription = if (onboarding) message else "播放状态：$message，点按查看完整详情"
+        val style = when {
+            onboarding -> BannerStyle.WELCOME
+            failed -> BannerStyle.FAILED
+            else -> BannerStyle.NORMAL
+        }
+        if (style == bannerStyle) return
+        bannerStyle = style
+        banner.isClickable = !onboarding
+        banner.isFocusable = !onboarding
+        banner.setTextColor(if (style == BannerStyle.NORMAL) Design.accent else Design.text)
+        banner.setCompoundDrawablesRelative(statusIcon(style), null, null, null)
+    }
+
+    private fun statusIcon(style: BannerStyle) =
+        when (style) {
+            BannerStyle.WELCOME -> null
+            BannerStyle.FAILED -> ContextCompat.getDrawable(context, R.drawable.ic_track_failed)
+            BannerStyle.NORMAL -> ContextCompat.getDrawable(context, android.R.drawable.ic_dialog_info)
+        }?.mutate()?.apply {
+            setTint(if (style == BannerStyle.FAILED) Design.danger else Design.accent)
             setBounds(0, 0, dp(20), dp(20))
         }
 
@@ -220,7 +252,6 @@ internal class PlayerScreen(
                     dp(if (compact) 12 else 20),
                     dp(if (compact) 8 else 16),
                 )
-                background = Design.surface(Design.panel, dp(24).toFloat())
             }
         if (!compact)
             now.addView(banner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
@@ -271,8 +302,18 @@ internal class PlayerScreen(
     }
 
     private fun addLists() {
-        val lists = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val tabs = LinearLayout(context).apply { id = R.id.player_tabs }
+        val lists = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Design.surface(Design.panel, dp(24).toFloat(), opaque = true)
+            clipToOutline = true
+        }
+        val tabs = LinearLayout(context).apply {
+            id = R.id.player_tabs
+            background = LayerDrawable(arrayOf(GradientDrawable().apply { setColor(Design.divider) })).apply {
+                setLayerHeight(0, 1)
+                setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+            }
+        }
         tabs.addView(queueTab, LinearLayout.LayoutParams(0, dp(tabHeight), 1f))
         tabs.addView(
             libraryTab,
@@ -288,7 +329,6 @@ internal class PlayerScreen(
         frame.addView(recycler, FrameLayout.LayoutParams(-1, -1))
         frame.addView(empty, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         if (detailsExpanded) {
-            lists.background = Design.surface(Design.panel, dp(24).toFloat())
             lists.setPadding(
                 dp(12),
                 if (config.fontScale > 1.3f) dp(6) else dp(12),
@@ -296,7 +336,10 @@ internal class PlayerScreen(
                 if (config.fontScale > 1.3f) 0 else dp(12),
             )
             lists.addView(checkNotNull(details), LinearLayout.LayoutParams(-1, 0, 1f))
-        } else lists.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        } else {
+            recycler.addItemDecoration(TrackDividers())
+            lists.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
         playerBody.addView(
             lists,
             if (spec.landscape) LinearLayout.LayoutParams(0, -1, 1.15f)
@@ -308,6 +351,19 @@ internal class PlayerScreen(
                 topMargin = dp(if (config.fontScale > 1.3f && detailsExpanded) 7 else 8)
             },
         )
+    }
+
+    private inner class TrackDividers : RecyclerView.ItemDecoration() {
+        private val paint = Paint().apply { color = Design.divider }
+
+        override fun onDraw(canvas: Canvas, parent: RecyclerView, state: RecyclerView.State) {
+            for (index in 1 until parent.childCount) {
+                val row = parent.getChildAt(index)
+                if (row.isSelected || parent.getChildAt(index - 1).isSelected) continue
+                val y = row.top - dp(4).toFloat()
+                canvas.drawLine(dp(if (compact) 42 else 56).toFloat(), y, parent.width - dp(12).toFloat(), y, paint)
+            }
+        }
     }
 
     private fun buildFooter() {
