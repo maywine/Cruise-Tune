@@ -1,68 +1,92 @@
+<img align="right" src="android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" alt="Cruise Tune 白底双音符图标" width="88" height="88">
+
 # Cruise Tune
 
-面向安卓车机的原生音乐播放器。通过本地目录或已授权的夸克网盘目录建立曲库，支持边播边缓存、播放位置恢复和大尺寸触摸操作。
+面向 Android 车机的原生音乐播放器。把本地文件夹和夸克网盘里的音乐加入同一个曲库。网盘歌曲可以边播边缓存，也可以提前下载，离线收听。
 
-![Cruise Tune 图标](docs/assets/icon/icon-presentation.png)
+**[下载最新正式版](https://github.com/maywine/Cruise-Tune/releases/latest)** · [更新记录](CHANGELOG.md) · [从源码构建](#构建)
 
-## 当前功能
+适用于允许安装 APK 的 Android 6.0（API 23）及以上车机，主要面向 Android 9（API 28）。支持 ARM 32 位和 64 位，不依赖 Google Play 服务。
 
-- 本地音乐目录、默认夸克网页扫码登录，以及可选 Token 授权接入。
-- 指定目录扫描与可选递归、分页读取、持久化曲库；曲库与队列支持按歌曲名称或目录 / 文件名升降序排列，队列排序保留当前歌曲和进度。
-- 来源登记防重复：已添加目录复用曲库，跨登录方式首次确认关联；每个来源旁可直接移除目录，确认后清理本机条目，保留原始音乐文件；支持清除 Token 授权。
-- 上一首／下一首、进度调整、顺序／随机／循环播放、媒体会话与音频焦点。
-- 可选 OneOS 方向盘按键适配：媒体菜单检查、单击／双击／长按映射和检测模式；默认关闭。
-- 可选原车仪表媒体显示同步：接收器检查、播放状态与进度同步、暂停清理和脱敏诊断。
-- 播放队列自动跟随当前歌曲；手动浏览不会被进度刷新反复打断，可点击“队列”重新定位当前项。
-- 当前歌曲大封面、歌手与专辑信息；优先读取歌曲内嵌歌词，也支持同目录同名 `.lrc`。带时间戳的歌词双行同步显示，纯文本歌词可手动滚动，可随时切回封面。
-- 当前歌曲可主动保留离线，区分等待下载、下载中、已保留及需要重试的状态。
-- 每 2 秒及关键事件保存播放位置、队列和播放意图；恢复后默认等待用户继续。
-- 默认缓存真实播放顺序中的后 3 首完整歌曲，不区分网络类型；临时网络故障持续退避重试。
-- Android 系统熄屏或主显示屏关闭时暂停并保存进度，亮屏不自动恢复播放。
-- FLAC 默认使用 libFLAC 1.5.0 软件解码，支持 ARM 32／64 位。
-- 横竖屏布局、日／夜模式、对比度及减少动态效果选项；手动底部留白同时调整窗口、弹窗遮罩和触摸范围。
+## 开始使用
 
-应用版本由 [version.properties](android-app/version.properties) 统一维护。最低 API 23，编译 SDK 36，目标 SDK 35。使用 Kotlin、Android Views、Media3、OkHttp、SQLite 与 Android Keystore，不依赖 Google Play 服务。目标环境为可安装普通 APK 的厂商定制 Android 车机；不假定它一定是标准 Android Automotive OS。
+1. 在发布页的 **Assets** 中下载 `CruiseTune-<版本>.apk`，安装到车机。
+2. 首次打开时，选择「本地音乐目录」并授予文件夹读取权限，或点「连接夸克网盘」扫码登录。选择网盘目录后，可勾选「包含子目录」，再点「使用当前目录」。
+3. 扫描完成后，在「曲库」点一首歌开始播放。以后可以从「来源」添加目录，或点目录旁的「管理」刷新曲库。
+
+重复添加同一目录时可复用已有曲库。首次通过不同登录方式关联同一网盘目录时，需要确认账号和目录。移除目录会清理对应的本机曲库记录、队列条目和离线缓存，原始音乐文件会保留。
+
+## 播放与队列
+
+- 支持横竖屏布局。横屏时，左侧显示当前歌曲、进度和播放按钮，右侧可切换「队列」与「曲库」。手动浏览队列后，点「队列」即可回到当前歌曲。
+- 曲库和队列可分别按歌曲名称或目录／文件名排序。切换顺序播放和随机播放时保留当前歌曲和进度，列表循环可单独开关。
+- 点播放状态可查看播放顺序和循环模式、调整进度或重试当前歌曲。播放失败时，红色感叹号旁会显示错误原因。
+- 播放时每 2 秒保存一次进度，切歌、跳转和暂停时也会保存。重新打开应用会恢复队列和进度，默认等待手动继续。可在「设置 → 播放设置」开启「启动时自动播放」。
+- 熄屏时自动暂停并保存进度，亮屏后需手动继续播放。
+
+### 封面与歌词
+
+播放面板显示封面、歌手和专辑。歌曲自带的封面保持静止。没有封面时，默认黑胶唱片会随播放旋转，暂停或缓冲时停在原位。点「歌词」切换视图后，仍可查看歌名、调整进度和切歌。
+
+播放器优先读取内嵌歌词，也会查找同一目录下的同名 `.lrc` 文件，例如 `晴空之下.flac` 和 `晴空之下.lrc`。带时间戳的歌词双行同步显示，纯文本歌词可手动滚动。
+
+### 缓存与离线
+
+要在无网络的路段听歌，请提前点「保留离线」，等当前网盘歌曲显示「**已保留**」。
+
+| 界面状态 | 含义 |
+| --- | --- |
+| 已缓存完整 | 整首歌曲已进入流式缓存，空间不足或清理缓存时可能被移除。 |
+| 等待下载／下载中 | 已发起离线下载，尚未完成。 |
+| 已保留 | 主动下载的离线音频已完整可用。清理流式缓存会保留这份下载。 |
+
+**自动缓存默认开启，也会使用移动数据。** 播放器按实际播放顺序预先缓存后 3 首歌，遇到临时网络故障会自动重试。在「设置 → 缓存与离线」可关闭自动缓存、查看空间占用、清理流式缓存或移除当前歌曲的离线下载。
+
+## 显示与车机适配
+
+| 设置入口 | 可调整的内容 |
+| --- | --- |
+| 设置 → 显示与动效 | 默认使用深蓝色夜间主题。可切换到浅色日间主题、提高对比度或减少透明效果。开启「减少动态效果」会停止默认唱片旋转。 |
+| 设置 → 车辆适配 → 底部留白 | 原车底栏遮挡控件时，调整底部留白。窗口、弹窗遮罩和触摸区域会一起避让，不控制原车底栏显隐。 |
+| 设置 → 车辆适配 → [方向盘按键](docs/steering-wheel.md) | OneOS 适配默认关闭。可检测按键，并分别设置单击、双击和长按动作。 |
+| 设置 → 车辆适配 → [仪表媒体显示](docs/dashboard-media-sync.md) | 可将歌名、歌手、播放状态和进度同步到支持的原车仪表。 |
+
+方向盘按键和仪表显示取决于车机固件。开启后请在目标车机上确认按键响应和仪表显示。
 
 ## 构建
 
-需要 JDK 17、Android SDK Platform 36、Build Tools 35.0.0、NDK 27.2.12479018 和 CMake 3.22.1。Gradle Wrapper 已包含在仓库中；FLAC 模块首次构建会下载固定版本源码，详见 [模块说明](android-app/decoder-flac/README.md)。
+应用使用 Kotlin、Android Views、OkHttp 和 SQLite，播放服务通过 Media3 管理媒体会话和音频焦点。FLAC 默认使用 [libFLAC 1.5.0 软件解码](android-app/decoder-flac/README.md)，首次构建会下载固定版本的源码。
+
+应用版本由 [version.properties](android-app/version.properties) 统一维护。编译 SDK 为 36，目标 SDK 为 35。
+
+准备 JDK 17、Android SDK Platform 36、Build Tools 35.0.0、NDK 27.2.12479018 和 CMake 3.22.1。通过 `ANDROID_HOME` 或 `android-app/local.properties` 指定 Android SDK 路径。从仓库根目录运行 Gradle Wrapper。
 
 ```sh
 cd android-app
-./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintRelease
 ```
 
-通过 `ANDROID_HOME` 或本机的 `android-app/local.properties` 指定 Android SDK。`local.properties` 不提交。
-
-输出位于 `android-app/app/build/outputs/apk/debug/app-debug.apk`。这是开发测试包，仓库不包含任何 APK、签名私钥或预置用户账号。不同机器默认生成的 debug 签名可能不同；保留数据的覆盖安装需要相同签名。
+开发包输出到 `android-app/app/build/outputs/apk/debug/app-debug.apk`。覆盖安装需要使用相同签名。要与正式版并排测试，可在 `android-app/` 下运行 `./gradlew :app:assembleAuthCheck` 构建[独立验证包](android-app/README.md#构建变体)。
 
 ## 夸克客户端配置
 
-仓库提供授权协议实现和空配置模板，**不包含客户端签名参数、用户令牌或 Cookie**。直接扫码授权需要构建者在本机准备适用于其使用场景的客户端配置：
+本地音乐和默认的夸克网页扫码登录无需客户端配置。「来源 → 账号管理」可查看其他登录方式，也可移除本机 Token 授权及对应目录。
+
+自行构建并需要 Token 授权时，从仓库根目录复制空模板。已有本地配置时跳过这一步。
 
 ```sh
-cp android-app/config/quark_cli_client.example.json \
+cp -n android-app/config/quark_cli_client.example.json \
   android-app/app/src/main/assets/quark_cli_client.json
 ```
 
-在复制后的本地文件填写 `clientId` 与 `signKey`，然后构建。该文件已被 Git 忽略；不要改为跟踪文件，也不要将实际值写进文档。缺少或留空配置时仍可使用本地音乐和网页扫码。Token 授权入口的可用条件见[夸克接入](docs/quark-integration.md#token-路线的本地客户端配置)。
-
-客户端配置会进入自行构建的 APK，不能把随包配置视为不可提取的秘密；用户登录后产生的凭证由 Android Keystore 加密保存。协议参考与当前接入边界见 [夸克接入说明](docs/quark-integration.md)。
+在本地文件中填写 `clientId` 和 `signKey` 后重新构建。该文件已被 Git 忽略。随 APK 分发的参数可以被提取，请勿填入用户令牌、Cookie 或服务端密钥。登录凭证使用 Android Keystore 加密保存。详见[夸克接入说明](docs/quark-integration.md#token-路线的本地客户端配置)。
 
 ## 文档与目录
 
-- [更新记录](CHANGELOG.md)
-- [环境依据与架构设计](docs/architecture.md)
-- [支持的功能](docs/features.md)
-- [夸克接入与配置](docs/quark-integration.md)
-- [测试指南](android-app/TESTING.md)
-- [界面与图标设计](docs/design.md)
-- [方向盘按键适配](docs/steering-wheel.md)
-- [第三方参考与许可](android-app/THIRD_PARTY_NOTICES.md)
-- [提交与脱敏检查](docs/publishing.md)
-- [创建版本标签后自动发布 Release](docs/releases.md)
-- `android-app/`：应用、资源与自动化测试。
-- `tools/`：构建辅助、图标资源生成和本地授权实验脚本。
+- [功能与适用范围](docs/features.md) · [界面布局与底部留白](docs/design.md#底部留白与窗口边界) · [夸克接入](docs/quark-integration.md)
+- [工程结构](android-app/README.md) · [播放架构](docs/architecture.md) · [测试指南](android-app/TESTING.md)
+- [第三方许可](android-app/THIRD_PARTY_NOTICES.md) · [提交与脱敏检查](docs/publishing.md) · [版本发布](docs/releases.md)
+- [`android-app/`](android-app/) 包含应用代码、资源和测试。[`tools/`](tools/) 包含构建、图标生成和发布脚本。
 
 ## 文档与数据处理
 
