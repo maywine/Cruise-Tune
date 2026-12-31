@@ -50,6 +50,21 @@ class CacheBoundaryBudgetTest {
         }finally{source.close()}
         return result.toByteArray()
     }
+    @Test fun prefetchBudgetCountsLoopedCurrentTrackOnceAndSkipsOversizedTargets() {
+        app.preferences.edit().putLong("cacheLimit", 10_000L).commit()
+        val media = app.media
+        val current = Track("current", "source", "current", "Synthetic", size = 6000)
+        val tooLarge = current.copy(id = "big", fileId = "big", size = 5000)
+        val fits = current.copy(id = "fits", fileId = "fits", size = 4000)
+        val local = tooLarge.copy(localUri = "file:///synthetic")
+        val offline = current.copy(id = "offline", fileId = "offline")
+        seed(media.offline, offline)
+        assertEquals(listOf(fits, local, offline),
+            media.fittingPrefetchTracks(current, listOf(tooLarge, fits, local, offline)))
+        assertEquals(listOf(fits, current),
+            media.fittingPrefetchTracks(current, listOf(fits, current)))
+    }
+
     @Test fun completeFixedRangeCacheReachesEofWithoutNetworkIncludingTailAndExactEnd(){
         val t=track();val media=app.media;seed(media.stream,t)
         assertEquals(C.LENGTH_UNSET.toLong(),ContentMetadata.getContentLength(media.stream.getContentMetadata(t.cacheKey)))

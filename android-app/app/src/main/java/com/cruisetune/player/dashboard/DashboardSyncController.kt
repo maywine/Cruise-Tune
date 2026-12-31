@@ -253,10 +253,8 @@ internal class DashboardSyncController(
 
     private fun pump() {
         if (closed || sending || (!settings.enabled && pending.none { it.clear })) return
-        val next = if (pending.isEmpty()) null else pending.removeFirst()
-        if (next == null) return
+        val next = pending.pollFirst() ?: return
         if (next.epoch != epoch) { pump(); return }
-        val endpoint = endpoint
         if (endpoint?.ready != true) { refreshEndpoint(); return }
         sending = true
         inFlight = next
@@ -266,35 +264,45 @@ internal class DashboardSyncController(
             sending = false
             inFlight = null
             if (closed) return@launch
-            if (next.epoch != epoch) { pump(); return@launch }
-            when (result) {
-                DashboardDispatch.Dispatched -> {
-                    lastSignature = EcarxMediaPayload.signature(next.snapshot)
-                    lastSentSnapshot = next.snapshot
-                    if (next.snapshot.state == DashboardPlaybackState.PLAYING) lastProgressSentAt = elapsedMs()
-                    retry?.cancel(); retry = null
-                    retryCount = 0
-                    sentCount++
-                    lastSentElapsed = elapsedMs()
-                    if (next.clear) {
-                        clearRequested = false
-                        if (!settings.enabled) {
-                            this@DashboardSyncController.endpoint = null
-                            update(DashboardStatusKind.DISABLED, "未开启仪表媒体显示")
-                        } else update(DashboardStatusKind.WAITING, "已清除播放状态，等待实际播放")
-                    } else update(DashboardStatusKind.READY, "已发送，需在仪表媒体菜单确认")
-                }
-                is DashboardDispatch.Failed -> {
-                    if (!result.retryable) rejectedPendingSignature = EcarxMediaPayload.signature(next.snapshot)
-                    if (result.retryable && pending.isEmpty() && retryCount < 3 &&
-                        (next.clear || next.snapshot.state == DashboardPlaybackState.PLAYING || pendingPlaybackRequested)) {
-                        scheduleRetry(next, result.detail)
-                    } else {
-                        update(DashboardStatusKind.UNAVAILABLE, result.detail, lastFailure = result.detail)
-                    }
+            if (next.epoch == epoch) {
+                when (result) {
+                    DashboardDispatch.Dispatched -> onDispatched(next)
+                    is DashboardDispatch.Failed -> onDispatchFailed(next, result)
                 }
             }
             pump()
+        }
+    }
+
+    private fun onDispatched(sent: Pending) {
+        lastSignature = EcarxMediaPayload.signature(sent.snapshot)
+        lastSentSnapshot = sent.snapshot
+        if (sent.snapshot.state == DashboardPlaybackState.PLAYING) lastProgressSentAt = elapsedMs()
+        retry?.cancel()
+        retry = null
+        retryCount = 0
+        sentCount++
+        lastSentElapsed = elapsedMs()
+        if (!sent.clear) {
+            update(DashboardStatusKind.READY, "已发送，需在仪表媒体菜单确认")
+            return
+        }
+        clearRequested = false
+        if (settings.enabled) {
+            update(DashboardStatusKind.WAITING, "已清除播放状态，等待实际播放")
+        } else {
+            endpoint = null
+            update(DashboardStatusKind.DISABLED, "未开启仪表媒体显示")
+        }
+    }
+
+    private fun onDispatchFailed(item: Pending, failure: DashboardDispatch.Failed) {
+        if (!failure.retryable) rejectedPendingSignature = EcarxMediaPayload.signature(item.snapshot)
+        val relevant = item.clear || item.snapshot.state == DashboardPlaybackState.PLAYING || pendingPlaybackRequested
+        if (failure.retryable && relevant && pending.isEmpty() && retryCount < 3) {
+            scheduleRetry(item, failure.detail)
+        } else {
+            update(DashboardStatusKind.UNAVAILABLE, failure.detail, lastFailure = failure.detail)
         }
     }
 

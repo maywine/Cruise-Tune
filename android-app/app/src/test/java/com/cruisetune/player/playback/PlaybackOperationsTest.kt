@@ -73,6 +73,32 @@ class PlaybackOperationsTest {
         }
     }
 
+    @Test fun largeReverseQueueReadsEachOriginalIdOnce() {
+        val count = 10_000
+        var reads = 0
+        val positions = QueuePositions(count) { reads++; it.toString() }
+        for (i in count - 1 downTo 0) assertEquals(i, positions.take(i.toString()))
+        assertEquals(count, reads)
+    }
+
+    @Test fun duplicateIdsFollowTheSameMoveSequenceAsTheFirstMatchingSuffixItem() {
+        repeat(30) { seed ->
+            val original = List(100) { entries[it % entries.size] }
+            val target = original.shuffled(kotlin.random.Random(seed))
+            val remaining = original.toMutableList()
+            val engine = RecordingPlayer(original)
+            val expectedMoves = mutableListOf<String>()
+            target.forEachIndexed { index, entry ->
+                val offset = remaining.indexOfFirst { it.track.id == entry.track.id }
+                if (offset != 0) expectedMoves.add("move:${index + offset}:$index")
+                remaining.removeAt(offset)
+            }
+            PlaybackOperations.reorder(engine.player, target)
+            assertEquals(expectedMoves, engine.operations)
+            assertEquals(target.map { it.track.id }, engine.items.map { it.mediaId })
+        }
+    }
+
     @Test fun unchangedAndEmptyOrdersDoNotIssuePlayerCommands() {
         val engine = RecordingPlayer(entries)
         PlaybackOperations.reorder(engine.player, entries)

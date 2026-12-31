@@ -13,7 +13,6 @@ import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.Job
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -68,9 +67,7 @@ class CacheRepairServiceTest {
             else->m.invoke(real,*(args?:emptyArray()))
         }} as ExoPlayer
         ReflectionHelpers.setField(owner.get(),"player",proxy)
-        val constructor=Class.forName("com.cruisetune.player.playback.PlaybackService\$Recovery").getDeclaredConstructor(
-            Track::class.java,MediaCache.Bypass::class.java,Long::class.javaPrimitiveType,Boolean::class.javaPrimitiveType,Int::class.javaPrimitiveType).apply{isAccessible=true}
-        ReflectionHelpers.setField(owner.get(),"recovery",constructor.newInstance(tracks[0],app.media.beginBypass(tracks[0]),0L,false,0))
+        owner.get().recoveryTasks.begin(tracks[0], 0L)
         invoke(owner.get(),"checkRecoveryProgress")
         return Fixture(owner,real,tracks,failures,calls)
     }
@@ -82,7 +79,7 @@ class CacheRepairServiceTest {
             await("Future three must cache while repair is waiting") {calls(f)>=2 && f.tracks.drop(1).all(app.media::isPrefetchComplete)}
             assertTrue(app.media.isBypassed(f.tracks[0].cacheKey))
             f.failures.set(false)
-            await("Repair must finish when the network recovers") {ReflectionHelpers.getField<Any?>(f.owner.get(),"recovery")==null}
+            await("Repair must finish when the network recovers") {f.owner.get().recoveryTasks.attempt==null}
             assertTrue(app.media.hasCompleteStreamingCache(f.tracks[0]))
             assertFalse(app.media.isBypassed(f.tracks[0].cacheKey))
             assertTrue(f.tracks.drop(1).all(app.media::isPrefetchComplete))
@@ -95,7 +92,7 @@ class CacheRepairServiceTest {
             f.real.repeatMode=Player.REPEAT_MODE_ONE
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(60))
             assertEquals(1,calls(f))
-            assertFalse(ReflectionHelpers.getField<Job?>(f.owner.get(),"recoveryRepair")?.isActive==true)
+            assertFalse(f.owner.get().recoveryTasks.repairJob?.isActive==true)
             assertTrue(app.media.isBypassed(f.tracks[0].cacheKey)) // Do not reintroduce suspect bytes to active playback.
         } finally {finish(f)}
     }
@@ -108,7 +105,7 @@ class CacheRepairServiceTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
             val before=f.calls.values.sumOf{it.get()}
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(60))
-            assertNull(ReflectionHelpers.getField<Any?>(f.owner.get(),"recovery"))
+            assertNull(f.owner.get().recoveryTasks.attempt)
             assertFalse(app.media.isBypassed(f.tracks[0].cacheKey))
             assertEquals(before,f.calls.values.sumOf{it.get()})
         } finally {finish(f)}

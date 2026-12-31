@@ -72,12 +72,8 @@ class PlaybackService : MediaLibraryService() {
     private val recoveryPolicy = PlaybackRecoveryPolicy()
     private val missingTrackIds = linkedSetOf<String>()
     private val stallTracker = PlaybackStallTracker()
-    private data class Recovery(val track: Track, val bypass: MediaCache.Bypass, val position: Long,
-        var rebuilding: Boolean = false, var networkFailures: Int = 0)
-    private var recovery: Recovery? = null
-    private var recoveryAction: Job? = null
-    private var recoveryRepair: Job? = null
-    private var recoveryGeneration = 0L
+    internal val recoveryTasks by lazy { PlaybackRecoveryTasks(app.media, scope, commandLock) }
+    private val recovery get() = recoveryTasks.attempt
     private var automaticPlaybackChange = false
     private var prepareAfterManualSeek = false
     private var recoveryNotice: String? = null
@@ -89,6 +85,20 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onCreate() {
         super.onCreate()
+        initializePlayback()
+        startSnapshotWriter()
+        player.addListener(PlaybackListener())
+        screenOff.start()
+        scope.launch {
+            restorePlayback()
+            while (isActive) {
+                delay(2000)
+                playbackTick()
+            }
+        }
+    }
+
+    private fun initializePlayback() {
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(app.media.playbackFactory).setLoadErrorHandlingPolicy(PersistentNetworkLoadPolicy()))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(20000, 60000, 1500, 3500).build())
@@ -103,6 +113,9 @@ class PlaybackService : MediaLibraryService() {
         steering = SteeringController(this, scope, app.preferences, app.steeringStatus, execute = ::handleSteeringAction)
         dashboard = DashboardSyncController(scope, DashboardSettings(app.preferences), app.preferences,
             EcarxBroadcastTransport(this), app.dashboardStatus)
+    }
+
+    private fun startSnapshotWriter() {
         diskScope.launch {
             for (write in writes) {
                 try {
@@ -113,96 +126,101 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
         }
-        player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) {
-                app.playbackMetadata.value=PlaybackMetadata.from(player)
-                val restartSelected = prepareAfterManualSeek && events.contains(Player.EVENT_POSITION_DISCONTINUITY)
-                if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) prepareAfterManualSeek = false
-                if (applying || !ready.isCompleted) {
-                    if (applying) dashboard.invalidate("正在更新播放队列")
-                    return
-                }
-                // A terminal error leaves ExoPlayer IDLE. Seeking changes metadata but does not
-                // restart its loader, even if the next item is fully cached. Prepare after the
-                // seek/transition callbacks have cancelled the old recovery; retain pause intent.
-                if (restartSelected && player.playbackState == Player.STATE_IDLE && !screenOff.isScreenOff()) {
-                    player.prepare()
-                    updateExtras()
-                }
-                if (player.playbackState == Player.STATE_ENDED) persistedIntent = false
-                if (player.playerError == null && (events.contains(Player.EVENT_PLAYER_ERROR) || (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY))) updateExtras()
-                if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
-                    persist()
-                }
-                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) cancelPrefetch()
-                maybePrefetch()
-                syncDashboard()
+    }
+
+    private inner class PlaybackListener : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            app.playbackMetadata.value=PlaybackMetadata.from(player)
+            val restartSelected = prepareAfterManualSeek && events.contains(Player.EVENT_POSITION_DISCONTINUITY)
+            if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) prepareAfterManualSeek = false
+            if (applying || !ready.isCompleted) {
+                if (applying) dashboard.invalidate("正在更新播放队列")
+                return
             }
-            override fun onPlayerError(error: PlaybackException) {
-                dashboard.invalidate("播放正在恢复，暂不更新仪表")
-                handlePlaybackFailure(error)
+            // A terminal error leaves ExoPlayer IDLE. Seeking changes metadata but does not
+            // restart its loader, even if the next item is fully cached. Prepare after the
+            // seek/transition callbacks have cancelled the old recovery; retain pause intent.
+            if (restartSelected && player.playbackState == Player.STATE_IDLE && !screenOff.isScreenOff()) {
+                player.prepare()
+                updateExtras()
             }
-            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                if (!automaticPlaybackChange && reason == Player.DISCONTINUITY_REASON_SEEK) {
-                    cancelRecovery(); recoveryPolicy.reset()
-                    prepareAfterManualSeek = player.playbackState == Player.STATE_IDLE &&
-                        (player.playerError != null || player.playWhenReady)
-                }
+            if (player.playbackState == Player.STATE_ENDED) persistedIntent = false
+            if (player.playerError == null && (events.contains(Player.EVENT_PLAYER_ERROR) || (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY))) updateExtras()
+            if (events.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) {
+                persist()
             }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                if (recovery?.track?.id != mediaItem?.mediaId) cancelRecovery()
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) recoveryPolicy.reset()
-            }
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!automaticPlaybackChange && !playWhenReady) {
-                    val wasRecovering = recovery != null
-                    cancelRecovery()
-                    if (wasRecovering) player.stop()
-                }
-                if (playWhenReady && screenOff.isScreenOff()) { pauseForScreenOff(); return }
-                if (!applying && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
-                    persistedIntent = playWhenReady
-                    if (playWhenReady) {
-                        screenOffObserved = false
-                        if (!automaticPlaybackChange) { recoveryPolicy.reset(); recoveryNotice = null; updateExtras() }
-                    }
-                }
-            }
-        })
-        screenOff.start()
-        scope.launch {
-            val saved = withContext(Dispatchers.IO) { app.database.restore() }
-            entries = saved.entries; revision = saved.revision; shuffled = saved.shuffled; persistedIntent = saved.playIntent
-            queueSort = app.preferences.getString(TrackSort.QUEUE_PREFERENCE, null)?.let(TrackSort::fromPreference)
-            if (entries.isNotEmpty()) {
-                restoredDashboardTrackId = entries[saved.index].track.id
-                applying = true
-                player.setMediaItems(entries.map { app.media.mediaItem(it.track) }, saved.index, saved.positionMs)
-                player.repeatMode = saved.repeatMode
-                // Loading the screen restores metadata and progress without opening the network or playing.
-                player.playWhenReady = false
-                applying = false
-            }
-            ready.complete(Unit)
-            // An OFF event may arrive while the saved queue is loading. Do not restore its old play intent.
-            if (screenOffObserved || screenOff.isScreenOff()) pauseForScreenOff()
-            updateExtras()
+            if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) cancelPrefetch()
+            maybePrefetch()
             syncDashboard()
-            while (isActive) {
-                delay(2000)
-                screenOff.checkNow()
-                checkPlaybackStall()
-                checkRecoveryProgress()
-                if (player.isPlaying) persist()
-                if (!app.media.hasRoom) {
-                    app.media.downloadManager.currentDownloads.filter { it.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING }
-                        .forEach { app.media.downloadManager.setStopReason(it.request.id, 1) }
+        }
+        override fun onPlayerError(error: PlaybackException) {
+            dashboard.invalidate("播放正在恢复，暂不更新仪表")
+            handlePlaybackFailure(error)
+        }
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (!automaticPlaybackChange && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                cancelRecovery(); recoveryPolicy.reset()
+                prepareAfterManualSeek = player.playbackState == Player.STATE_IDLE &&
+                    (player.playerError != null || player.playWhenReady)
+            }
+        }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (recovery?.track?.id != mediaItem?.mediaId) cancelRecovery()
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) recoveryPolicy.reset()
+        }
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!automaticPlaybackChange && !playWhenReady) {
+                val wasRecovering = recovery != null
+                cancelRecovery()
+                if (wasRecovering) player.stop()
+            }
+            if (playWhenReady && screenOff.isScreenOff()) { pauseForScreenOff(); return }
+            if (!applying && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                persistedIntent = playWhenReady
+                if (playWhenReady) {
+                    screenOffObserved = false
+                    if (!automaticPlaybackChange) { recoveryPolicy.reset(); recoveryNotice = null; updateExtras() }
                 }
-                maybePrefetch()
-                syncDashboard(tick = true)
             }
         }
     }
+
+    private suspend fun restorePlayback() {
+        val saved = withContext(Dispatchers.IO) { app.database.restore() }
+        entries = saved.entries
+        revision = saved.revision
+        shuffled = saved.shuffled
+        persistedIntent = saved.playIntent
+        queueSort = app.preferences.getString(TrackSort.QUEUE_PREFERENCE, null)?.let(TrackSort::fromPreference)
+        if (entries.isNotEmpty()) {
+            restoredDashboardTrackId = entries[saved.index].track.id
+            applying = true
+            player.setMediaItems(entries.map { app.media.mediaItem(it.track) }, saved.index, saved.positionMs)
+            player.repeatMode = saved.repeatMode
+            // Loading the screen restores metadata and progress without opening the network or playing.
+            player.playWhenReady = false
+            applying = false
+        }
+        ready.complete(Unit)
+        // An OFF event may arrive while the saved queue is loading. Do not restore its old play intent.
+        if (screenOffObserved || screenOff.isScreenOff()) pauseForScreenOff()
+        updateExtras()
+        syncDashboard()
+    }
+
+    private fun playbackTick() {
+        screenOff.checkNow()
+        checkPlaybackStall()
+        checkRecoveryProgress()
+        if (player.isPlaying) persist()
+        if (!app.media.hasRoom) {
+            app.media.downloadManager.currentDownloads.filter { it.state == androidx.media3.exoplayer.offline.Download.STATE_DOWNLOADING }
+                .forEach { app.media.downloadManager.setStopReason(it.request.id, 1) }
+        }
+        maybePrefetch()
+        syncDashboard(tick = true)
+    }
+
     private fun pauseForScreenOff() {
         if (::dashboard.isInitialized) dashboard.invalidate("屏幕已关闭，保持暂停")
         if (::steering.isInitialized) steering.cancelPending()
@@ -292,47 +310,66 @@ class PlaybackService : MediaLibraryService() {
     private fun snapshot() = PlaybackSnapshot(revision, entries, player.currentMediaItemIndex.coerceAtLeast(0), if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition.coerceAtLeast(0), persistedIntent, player.repeatMode, shuffled)
     private fun persist() { if (!applying && entries.isNotEmpty()) save(snapshot()) }
     private fun updateExtras(error: String? = null) {
-        session.setSessionExtras(Bundle().apply { putBoolean("shuffled", shuffled); if(entries.isNotEmpty())queueSort?.let { putString("queueSort", it.name) }; putBoolean("needsLogin", userError(player.playerError)?.needsLogin == true); if (packageName.endsWith(".authcheck")) putString("prefetchGate", prefetchGate); (capacityMessage ?: prefetchMessage)?.let { putString("prefetchStatus", it) };
+        val extras = Bundle().apply {
+            putBoolean("shuffled", shuffled)
+            if (entries.isNotEmpty()) queueSort?.let { putString("queueSort", it.name) }
+            putBoolean("needsLogin", userError(player.playerError)?.needsLogin == true)
+            if (packageName.endsWith(".authcheck")) putString("prefetchGate", prefetchGate)
+            (capacityMessage ?: prefetchMessage)?.let { putString("prefetchStatus", it) }
             if (missingTrackIds.isNotEmpty()) putStringArrayList("missingTrackIds", ArrayList(missingTrackIds))
             recoveryNotice?.let { putString("recoveryStatus", it) }
-            (error ?: player.playerError?.let { readableError(it.cause ?: it) })?.let { putString("error", it) } })
+            val message = error ?: player.playerError?.let { readableError(it.cause ?: it) }
+            message?.let { putString("error", it) }
+        }
+        session.setSessionExtras(extras)
     }
+
     private fun cancelRecovery() {
-        recoveryGeneration++
         stallTracker.reset()
-        recoveryAction?.cancel(); recoveryAction = null
-        recoveryRepair?.cancel(); recoveryRepair = null
-        recovery?.let { app.media.endBypass(it.bypass) }
-        recovery = null; recoveryNotice = null; clearRecoveryNoticeOnProgress = false
+        recoveryTasks.cancel()
+        recoveryNotice = null
+        clearRecoveryNoticeOnProgress = false
     }
-    private fun retryRecoveryNetworkFailure(error: PlaybackException, attempt: Recovery) {
-        val generation = recoveryGeneration
-        attempt.networkFailures = (attempt.networkFailures + 1).coerceAtMost(5)
-        recoveryAction?.cancel()
-        recoveryNotice = "正在缓冲"; updateExtras()
-        // Normally the load policy retains transient failures. Also handle a transient error
-        // surfaced by the player without clearing the bypass or consuming a file-failure budget.
-        recoveryAction = scope.launch {
-            try {
-                delay(NetworkRetry.delayMs(attempt.networkFailures))
-                commandLock.withLock {
-                    if (generation != recoveryGeneration || player.currentMediaItem?.mediaId != attempt.track.id ||
-                        player.playerError !== error || !player.playWhenReady || screenOff.isScreenOff()) return@withLock
-                    automaticPlaybackChange = true
-                    try { prepareAndPlay(restartCurrent = true) } finally { automaticPlaybackChange = false }
-                    updateExtras()
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                if (generation == recoveryGeneration) {
-                    cancelRecovery(); player.pause(); persistedIntent = false
-                    updateExtras("自动恢复未完成，请手动重试")
-                }
-            } finally {
-                if (recoveryAction === coroutineContext[Job]) recoveryAction = null
-            }
+
+    private fun scheduleRecoveryAction(
+        track: Track,
+        error: PlaybackException?,
+        retryDelay: Long? = null,
+        failureMessage: String = "自动恢复未完成，请手动重试",
+        action: () -> Unit,
+    ) {
+        recoveryTasks.schedule(retryDelay, onFailure = {
+            cancelRecovery()
+            player.pause()
+            persistedIntent = false
+            updateExtras(failureMessage)
+        }) {
+            if (player.currentMediaItem?.mediaId != track.id || player.playerError !== error) return@schedule
+            if (!player.playWhenReady || screenOff.isScreenOff()) return@schedule
+            // A delayed network retry continues an existing load. Only a new
+            // recovery or skip requires unsuppressed playback.
+            if (retryDelay == null && player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return@schedule
+            action()
         }
     }
+
+    private fun restartRecovery() {
+        automaticPlaybackChange = true
+        try {
+            prepareAndPlay(restartCurrent = true)
+        } finally {
+            automaticPlaybackChange = false
+        }
+        updateExtras()
+    }
+
+    private fun retryRecoveryNetworkFailure(error: PlaybackException, attempt: PlaybackRecoveryTasks.Attempt) {
+        attempt.networkFailures = (attempt.networkFailures + 1).coerceAtMost(5)
+        recoveryNotice = "正在缓冲"
+        updateExtras()
+        scheduleRecoveryAction(attempt.track, error, NetworkRetry.delayMs(attempt.networkFailures), action = ::restartRecovery)
+    }
+
     private fun handlePlaybackFailure(error: PlaybackException) {
         updateExtras(readableError(error.cause ?: error))
         val track = entries.getOrNull(player.currentMediaItemIndex)?.track ?: return
@@ -340,7 +377,10 @@ class PlaybackService : MediaLibraryService() {
             player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return
         val attempt = recovery
         if (PlaybackRecoveryPolicy.isConfirmedMissing(error)) {
-            scheduleMissingSkip(track, error); return
+            scheduleRecoveryAction(track, error, failureMessage = "自动跳过未完成，请手动切换歌曲") {
+                skipFailedTrack(track, missing = true)
+            }
+            return
         }
         if (attempt != null && NetworkRetry.isTransient(error)) {
             retryRecoveryNetworkFailure(error, attempt); return
@@ -350,25 +390,6 @@ class PlaybackService : MediaLibraryService() {
             cancelRecovery(); updateExtras(readableError(error.cause ?: error)); return
         }
         scheduleRecovery(track, error, stalled)
-    }
-    private fun scheduleMissingSkip(track: Track, error: PlaybackException) {
-        val generation = recoveryGeneration
-        recoveryAction?.cancel()
-        recoveryAction = scope.launch {
-            try {
-                yield()
-                commandLock.withLock {
-                    if (generation != recoveryGeneration || player.currentMediaItem?.mediaId != track.id ||
-                        player.playerError !== error || !player.playWhenReady || screenOff.isScreenOff() ||
-                        player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return@withLock
-                    skipFailedTrack(track, missing = true)
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                cancelRecovery(); player.pause(); persistedIntent = false
-                updateExtras("自动跳过未完成，请手动切换歌曲")
-            }
-        }
     }
     private fun canRecoverStalledCache(track: Track) = app.media.canRepairStreaming(track) && app.media.hasCompleteStreamingCache(track)
     private fun checkPlaybackStall() {
@@ -384,47 +405,35 @@ class PlaybackService : MediaLibraryService() {
         }
     }
     private fun scheduleRecovery(track: Track, error: PlaybackException?, stalled: Boolean) {
-        val generation = recoveryGeneration
         val position = player.currentPosition
-        recoveryAction?.cancel()
-        recoveryAction = scope.launch {
-            try {
-            // Leave the listener dispatch before issuing new player commands. User actions can cancel this turn.
-            yield()
-            commandLock.withLock {
-                if (generation != recoveryGeneration || player.currentMediaItem?.mediaId != track.id ||
-                    player.playerError !== error || !player.playWhenReady || screenOff.isScreenOff() ||
-                    player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) return@withLock
-                if (stalled && player.currentPosition - position >= 250) { stallTracker.reset(); return@withLock }
-                val canRepair = app.media.canRepairStreaming(track)
-                if (stalled && (recovery != null || !canRecoverStalledCache(track))) { stallTracker.reset(); return@withLock }
-                if (canRepair && recovery == null && recoveryPolicy.tryRecovery(track.cacheKey)) {
-                    cancelPrefetch()
-                    stallTracker.reset()
-                    val attempt = Recovery(track, app.media.beginBypass(track), player.currentPosition.coerceAtLeast(0))
-                    recovery = attempt
-                    recoveryNotice = if (stalled) "播放进度未前进，正在重新读取（1/1）" else "缓存读取异常，正在重新读取（1/1）"
-                    automaticPlaybackChange = true
-                    try { prepareAndPlay(restartCurrent = true) } finally { automaticPlaybackChange = false }
-                    updateExtras()
-                } else if (!stalled) {
-                    skipFailedTrack(track)
-                } else {
-                    cancelRecovery(); player.pause(); player.stop(); persistedIntent = false; persist()
-                    recoveryNotice = "播放未能恢复，请手动重试或切换歌曲"; updateExtras()
-                }
+        scheduleRecoveryAction(track, error) {
+            if (stalled && (player.currentPosition - position >= 250 || recovery != null || !canRecoverStalledCache(track))) {
+                stallTracker.reset()
+                return@scheduleRecoveryAction
             }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-                cancelRecovery(); player.pause(); persistedIntent = false
-                updateExtras("自动恢复未完成，请手动重试")
+            if (recovery == null && app.media.canRepairStreaming(track) && recoveryPolicy.tryRecovery(track.cacheKey)) {
+                cancelPrefetch()
+                stallTracker.reset()
+                recoveryTasks.begin(track, player.currentPosition.coerceAtLeast(0))
+                recoveryNotice = if (stalled) "播放进度未前进，正在重新读取（1/1）" else "缓存读取异常，正在重新读取（1/1）"
+                restartRecovery()
+            } else if (!stalled) {
+                skipFailedTrack(track)
+            } else {
+                cancelRecovery()
+                player.pause()
+                player.stop()
+                persistedIntent = false
+                persist()
+                recoveryNotice = "播放未能恢复，请手动重试或切换歌曲"
+                updateExtras()
             }
         }
     }
+
     private fun skipFailedTrack(track: Track, missing: Boolean = false) {
         stallTracker.reset()
-        recovery?.let { app.media.endBypass(it.bypass) }; recovery = null
-        recoveryRepair?.cancel(); recoveryRepair = null
+        recoveryTasks.endAttempt()
         recoveryPolicy.failed(track.cacheKey)
         if (missing) missingTrackIds += track.id
         val next = recoveryPolicy.nextIndex(entries.trackView { it.cacheKey }, player.currentMediaItemIndex) { index ->
@@ -461,7 +470,7 @@ class PlaybackService : MediaLibraryService() {
         if (attempt.rebuilding || !player.isPlaying || player.currentPosition < attempt.position + 1500) return
         attempt.rebuilding = true
         recoveryNotice = "已恢复播放，正在重建当前歌曲缓存"; updateExtras()
-        recoveryRepair = scope.launch {
+        recoveryTasks.repair {
             try {
                 prefetch.cancelAndJoin()
                 maybePrefetch()
@@ -474,8 +483,8 @@ class PlaybackService : MediaLibraryService() {
                         }
                     },
                 )
-                if (recovery !== attempt) return@launch
-                app.media.endBypass(attempt.bypass); recovery = null
+                if (recovery !== attempt) return@repair
+                recoveryTasks.complete(attempt)
                 recoveryNotice = null; updateExtras(); maybePrefetch()
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
@@ -539,61 +548,76 @@ class PlaybackService : MediaLibraryService() {
         ready.await()
         if (entries.isEmpty()) return
         val (ordered, _) = QueuePolicy.reorder(entries, player.currentMediaItem?.mediaId, !shuffled)
-        applying = true
-        try {
-            PlaybackOperations.reorder(player, ordered)
-            entries = ordered; shuffled = !shuffled; revision = maxOf(revision + 1, System.currentTimeMillis())
-            save(snapshot(), true)
-        } finally { applying = false }
-        updateExtras(); cancelPrefetch(); maybePrefetch()
+        applyQueueOrder(ordered, !shuffled)
     }
+
     private fun sortQueue(order: TrackSort) {
         if (entries.isEmpty()) return
         val sorted = order.queue(snapshot(), maxOf(revision + 1, System.currentTimeMillis()))
+        applyQueueOrder(sorted.entries, sorted.shuffled, order, sorted.revision)
+    }
+
+    private fun applyQueueOrder(
+        ordered: List<QueueEntry>,
+        shuffle: Boolean,
+        sort: TrackSort? = null,
+        newRevision: Long? = null,
+    ) {
         applying = true
         try {
-            PlaybackOperations.reorder(player, sorted.entries)
-            entries = sorted.entries; revision = sorted.revision; shuffled = false
-            save(snapshot(), true)
-            rememberQueueSort(order)
-        } finally { applying = false }
-        updateExtras(); cancelPrefetch(); maybePrefetch()
+            PlaybackOperations.reorder(player, ordered)
+            entries = ordered
+            shuffled = shuffle
+            revision = newRevision ?: maxOf(revision + 1, System.currentTimeMillis())
+            save(snapshot(), queue = true)
+            if (sort != null) rememberQueueSort(sort)
+        } finally {
+            applying = false
+        }
+        updateExtras()
+        cancelPrefetch()
+        maybePrefetch()
     }
+
     private fun rememberQueueSort(order: TrackSort) {
         queueSort = order
         app.preferences.edit().putString(TrackSort.QUEUE_PREFERENCE, order.name).apply()
     }
     private fun cancelPrefetch() { prefetch.cancel() }
+    private fun prefetchTargets(): List<Track> {
+        val repairing = recovery?.track?.cacheKey
+        return LookAheadPlan.select(entries.trackView { it }, player.currentMediaItemIndex, player.repeatMode) { index ->
+            player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
+        }.filterNot { it.cacheKey == repairing }
+    }
+
+    private fun canPrefetch(current: Track?, enabled: Boolean, hasRoom: Boolean): Boolean {
+        if (!enabled || !hasRoom || screenOff.isScreenOff() || !player.playWhenReady || player.playerError != null) return false
+        if (current != null && !app.media.isBypassed(current.cacheKey) && app.media.isPrefetchComplete(current)) return true
+        return prefetchBufferReady(player.totalBufferedDuration, player.audioFormat)
+    }
+
     private fun maybePrefetch() {
         if (!ready.isCompleted || applying || recovery?.rebuilding == false) return
-        val wanted = LookAheadPlan.select(entries.trackView { it }, player.currentMediaItemIndex, player.repeatMode, nextIndex = { index ->
-            player.currentTimeline.getNextWindowIndex(index, player.repeatMode, player.shuffleModeEnabled)
-        }).filterNot { it.cacheKey == recovery?.track?.cacheKey }
-        // Reserve room for the currently playing file as well as the upcoming files; avoid LRU churn.
+        val wanted = prefetchTargets()
         val current = entries.getOrNull(player.currentMediaItemIndex)?.track
-        var budget = app.media.streamLimitBytes
-        if (current != null && wanted.none { it.cacheKey == current.cacheKey } && current.localUri.isBlank()) {
-            budget -= app.media.contentLength(current).takeIf { it > 0 } ?: minOf(budget, 128L * 1024 * 1024)
-        }
-        val fitting = wanted.filter { track ->
-            if (track.localUri.isNotBlank() || app.media.isComplete(track)) true
-            else {
-                val length = app.media.contentLength(track).takeIf { it > 0 } ?: budget.coerceAtLeast(0)
-                (budget > 0 && length <= budget).also { fits -> if (fits) budget -= length }
-            }
-        }
+        val fitting = app.media.fittingPrefetchTracks(current, wanted)
         val enabled = app.preferences.getBoolean("prefetchNextTracks", true)
-        val newCapacityMessage = if (enabled && wanted.isNotEmpty() && (fitting.size < wanted.size || !app.media.hasRoom)) "缓存空间不足，暂时无法存下后 3 首" else null
-        if (newCapacityMessage != capacityMessage) { capacityMessage = newCapacityMessage; updateExtras() }
-        val canDownload = enabled && !screenOff.isScreenOff() && player.playWhenReady && player.playerError == null &&
-            app.media.hasRoom && (current?.let { !app.media.isBypassed(it.cacheKey) && app.media.isPrefetchComplete(it) } == true ||
-                prefetchBufferReady(player.totalBufferedDuration, player.audioFormat))
+        val hasRoom = app.media.hasRoom
+        val insufficient = enabled && wanted.isNotEmpty() && (fitting.size < wanted.size || !hasRoom)
+        val message = if (insufficient) "缓存空间不足，暂时无法存下后 3 首" else null
+        if (message != capacityMessage) {
+            capacityMessage = message
+            updateExtras()
+        }
+        val canDownload = canPrefetch(current, enabled, hasRoom)
         if (packageName.endsWith(".authcheck")) {
-            prefetchGate = "目标 ${fitting.size}/${wanted.size} · 开关 $enabled · 播放 ${player.playWhenReady} · 缓冲 ${player.totalBufferedDuration} ms · 空间 ${app.media.hasRoom} · 下载 $canDownload"
+            prefetchGate = "目标 ${fitting.size}/${wanted.size} · 开关 $enabled · 播放 ${player.playWhenReady} · 缓冲 ${player.totalBufferedDuration} ms · 空间 $hasRoom · 下载 $canDownload"
             updateExtras()
         }
         prefetch.update(fitting, canDownload)
     }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
     override fun onDestroy() {
         if (::dashboard.isInitialized) dashboard.close()

@@ -16,7 +16,6 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Job
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -66,19 +65,14 @@ class RecoveryNetworkTest {
         HttpDataSource.HttpDataSourceException(SocketTimeoutException(), spec,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_READ)
 
-    private fun recovery(service: PlaybackService) = ReflectionHelpers.getField<Any?>(service, "recovery")
-    private fun action(service: PlaybackService) = ReflectionHelpers.getField<Job?>(service, "recoveryAction")
+    private fun recovery(service: PlaybackService) = service.recoveryTasks.attempt
+    private fun action(service: PlaybackService) = service.recoveryTasks.action
     private fun invoke(service: PlaybackService, name: String) =
         PlaybackService::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(service)
 
     private fun injectRecovery(service: PlaybackService, track: Track) {
         service.awaitPlayerCommands()
-        val c = Class.forName("com.cruisetune.player.playback.PlaybackService\$Recovery")
-            .getDeclaredConstructor(Track::class.java, MediaCache.Bypass::class.java,
-                Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            .apply { isAccessible = true }
-        ReflectionHelpers.setField(service, "recovery", c.newInstance(track, app.media.beginBypass(track),
-            service.testPlayer().currentPosition, false, 0))
+        service.recoveryTasks.begin(track, service.testPlayer().currentPosition)
     }
 
     @Test fun actualCachedParserFailureRecoversAfterTransientNetworkFailuresEvenWhenInitiallyOffline() {

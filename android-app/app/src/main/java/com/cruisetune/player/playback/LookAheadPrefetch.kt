@@ -44,6 +44,23 @@ object LookAheadPlan {
     }
 }
 
+/** Reserve room for the current download without counting a repeated item twice. */
+@androidx.media3.common.util.UnstableApi
+internal fun MediaCache.fittingPrefetchTracks(current: Track?, wanted: List<Track>): List<Track> {
+    var budget = streamLimitBytes
+    if (current != null && current.localUri.isBlank() && wanted.none { it.cacheKey == current.cacheKey }) {
+        budget -= contentLength(current).takeIf { it > 0 } ?: minOf(budget, 128L * 1024 * 1024)
+    }
+    return wanted.filter { track ->
+        if (track.localUri.isNotBlank() || isComplete(track)) return@filter true
+        if (budget <= 0) return@filter false
+        val length = contentLength(track).takeIf { it > 0 } ?: budget
+        if (length > budget) return@filter false
+        budget -= length
+        true
+    }
+}
+
 /** Network failures have no attempt limit; each item has its own backoff so one cannot starve the rest. */
 @androidx.media3.common.util.UnstableApi
 class LookAheadPrefetch(

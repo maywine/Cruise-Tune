@@ -7,6 +7,10 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import com.cruisetune.player.CruiseApplication
 import com.cruisetune.player.core.Track
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -34,6 +38,32 @@ class MediaCacheRoutingTest {
         val source = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory { ByteArrayDataSource(ByteArray(8) { value }) }.createDataSource()
         CacheWriter(source, DataSpec.Builder().setUri("cruisetune://track/a").setKey(track.cacheKey).build(), null, null).cache()
     }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun cancelledRecoveryCannotReleaseANewerBypassOrRunAfterUnlock() = runTest {
+        val media = media()
+        val lock = Mutex(locked = true)
+        val tasks = PlaybackRecoveryTasks(media, this, lock)
+        tasks.begin(track, 0)
+        val old = checkNotNull(tasks.attempt)
+        val calls = mutableListOf<String>()
+        tasks.schedule(null, { fail("Unexpected failure") }) { calls.add("old") }
+        runCurrent()
+        assertTrue(tasks.action?.isActive == true)
+        tasks.cancel()
+        assertFalse(media.isBypassed(track.cacheKey))
+
+        tasks.begin(track, 1000)
+        tasks.complete(old)
+        assertTrue(media.isBypassed(track.cacheKey))
+        tasks.schedule(null, { fail("Unexpected failure") }) { calls.add("new") }
+        lock.unlock()
+        runCurrent()
+        assertEquals(listOf("new"), calls)
+        assertNull(tasks.action)
+        tasks.cancel()
+        assertFalse(media.isBypassed(track.cacheKey))
+    }
+
     @Test fun eligibilityRequiresAStreamingReadAndDoesNotTreatOfflineBytesAsRepairableStreaming() {
         val media = media()
         seed(media.stream, 1)
