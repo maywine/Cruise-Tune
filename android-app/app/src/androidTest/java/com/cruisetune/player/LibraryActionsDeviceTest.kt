@@ -29,17 +29,10 @@ import java.util.concurrent.TimeUnit
 class LibraryActionsDeviceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as CruiseApplication
+    private fun await(description: String, condition: () -> Boolean) =
+        awaitOnMain(description, timeoutMs = 10_000, condition = condition)
+
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
-    private fun await(description: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 10000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            var done = false
-            onMain { done = condition() }
-            if (done) return
-            SystemClock.sleep(50)
-        }
-        fail(description)
-    }
     private fun click(text: String) {
         val deadline = SystemClock.elapsedRealtime() + 10000
         while (SystemClock.elapsedRealtime() < deadline) {

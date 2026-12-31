@@ -100,8 +100,7 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
         while (queue.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val (id, prefix) = queue.removeFirst()
-            if (!visited.add(id)) continue
-            if (visited.size > 5000) throw UserError("目录层级过多，请选择更小的音乐目录")
+            if (!visited.enter(id, "目录层级过多，请选择更小的音乐目录")) continue
             (if (id == source.rootId && initialChildren != null) initialChildren else api.listChildren(id)).forEach { file ->
                 if (file.isDirectory) { if (source.recursive) queue.add(file.id to "$prefix${file.name}/") }
                 else AudioFiles.mime(file.name)?.let { mime ->
@@ -109,8 +108,7 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
                     tracks += Track(stableHash(source.id, identity), source.id, file.id, AudioFiles.displayName(file.name), source.title, prefix + file.name, file.size, file.modified, mimeType = mime, contentIdentity = if (source.kind == SourceKind.QUARK_OPEN) identity else "")
                 }
             }
-            checkTrackLimit(tracks.size)
-            stateMutable.value = stateMutable.value.copy(scannedCount = tracks.size)
+            reportScanProgress(tracks.size)
         }
         return tracks
     }
@@ -123,8 +121,7 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
         while (queue.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
             val (directory, prefix) = queue.removeFirst()
-            if (!visited.add(directory.uri.toString())) continue
-            if (visited.size > 5000) throw UserError("目录层级过多，请选择更小的目录")
+            if (!visited.enter(directory.uri.toString(), "目录层级过多，请选择更小的目录")) continue
             if (!directory.canRead()) throw UserError("部分子目录无法访问，已保留原列表")
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(source.rootId), DocumentsContract.getDocumentId(directory.uri))
             val files = context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { cursor ->
@@ -143,12 +140,19 @@ class LibraryRepository(private val context: Context, val database: LibraryDatab
                     tracks += Track(stableHash(source.id, uri), source.id, uri, AudioFiles.displayName(name), source.title, prefix + name, file.length(), file.lastModified().toString(), uri, mime)
                 }
             }
-            checkTrackLimit(tracks.size)
-            stateMutable.value = stateMutable.value.copy(scannedCount = tracks.size)
+            reportScanProgress(tracks.size)
         }
         return tracks
     }
-    private fun checkTrackLimit(count: Int) { if (count > 100000) throw UserError("歌曲数量过多，请选择更小的目录") }
+    private fun MutableSet<String>.enter(id: String, limitMessage: String): Boolean {
+        if (!add(id)) return false
+        if (size > 5000) throw UserError(limitMessage)
+        return true
+    }
+    private fun reportScanProgress(count: Int) {
+        if (count > 100000) throw UserError("歌曲数量过多，请选择更小的目录")
+        stateMutable.value = stateMutable.value.copy(scannedCount = count)
+    }
     private fun retentionSnapshot(): Set<String>? = try {
         // A visible row can still be tapped while scan results are being committed. Keep that
         // display generation until a later maintenance pass sees the replacement library.

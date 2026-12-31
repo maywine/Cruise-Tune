@@ -3,7 +3,6 @@ package com.cruisetune.player
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
@@ -42,15 +41,6 @@ class EmbeddedLyricsDeviceTest {
         val frame="USLT".toByteArray()+size(payload.size)+byteArrayOf(0,0)+payload
         // Construct an actual ID3v2.4 USLT frame; FFmpeg may write a TXXX field named USLT.
         return "ID3".toByteArray()+byteArrayOf(4,0,0)+size(frame.size)+frame+mp3.copyOfRange(10+oldSize,mp3.size)
-    }
-    private fun await(message:String,condition:()->Boolean) {
-        val deadline=SystemClock.elapsedRealtime()+15000
-        while(SystemClock.elapsedRealtime()<deadline) {
-            var ready=false;onMain { ready=condition() }
-            if(ready)return
-            SystemClock.sleep(50)
-        }
-        fail(message)
     }
 
     @Test fun embeddedTagsPreferFileLyricsAndKeepPlainTextAndOfflinePlaybackUsable() {
@@ -101,7 +91,7 @@ class EmbeddedLyricsDeviceTest {
                     putString("trackId",track.id);putString("sourceId",track.sourceId)
                 }) }
                 assertEquals(0,result.get(10,TimeUnit.SECONDS).resultCode)
-                await("${track.relativePath} must load") { c.currentMediaItem?.mediaId==track.id && c.playbackState==Player.STATE_READY }
+                awaitOnMain("${track.relativePath} must load") { c.currentMediaItem?.mediaId==track.id && c.playbackState==Player.STATE_READY }
                 onMain {
                     c.pause();c.seekTo(1000)
                     if(a.findViewById<View>(R.id.player_details)==null)
@@ -112,16 +102,16 @@ class EmbeddedLyricsDeviceTest {
             }
             for(track in tracks.filterNot { it.relativePath=="embedded-plain.flac" || it.relativePath=="details-fixture.flac" }) {
                 play(track)
-                await("${track.relativePath} must prefer embedded lyrics to its sidecar") {
+                awaitOnMain("${track.relativePath} must prefer embedded lyrics to its sidecar") {
                     a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句"
                 }
                 onMain { c.seekTo(5000) }
-                await("${track.relativePath} paused seek must synchronize") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第二句" }
+                awaitOnMain("${track.relativePath} paused seek must synchronize") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第二句" }
                 onMain { c.seekTo(1000) }
-                await("${track.relativePath} backward seek must synchronize") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句" }
+                awaitOnMain("${track.relativePath} backward seek must synchronize") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句" }
             }
             play(tracks.first { it.relativePath=="embedded-plain.flac" })
-            await("Plain embedded lyrics must remain readable") {
+            awaitOnMain("Plain embedded lyrics must remain readable") {
                 a.findViewById<TextView>(R.id.player_lyric_plain).text.toString().contains("合成纯文本歌词第 60 行") &&
                     a.findViewById<View>(R.id.player_lyric_plain).isShown
             }
@@ -154,17 +144,17 @@ class EmbeddedLyricsDeviceTest {
                 assertTrue(a.findViewById<View>(R.id.player_seek).isShown)
             }
             play(tracks.first { it.relativePath=="details-fixture.flac" })
-            await("A song without embedded lyrics must use its sidecar") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="同目录回退歌词" }
+            awaitOnMain("A song without embedded lyrics must use its sidecar") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="同目录回退歌词" }
             onMain { assertFalse(a.findViewById<View>(R.id.player_lyric_plain).isShown) }
             play(remote)
-            await("Provider-backed files must expose embedded lyrics") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句" }
+            awaitOnMain("Provider-backed files must expose embedded lyrics") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句" }
             onMain { app.media.keepOffline(remote) }
-            await("Synthetic offline file must finish") { app.media.isComplete(remote) }
+            awaitOnMain("Synthetic offline file must finish") { app.media.isComplete(remote) }
             val unavailable:(SourceKind,String)->MusicProvider={_,_->error("Offline playback must not resolve a provider")}
             factoryField.set(app.library,unavailable)
             onMain { c.stop();c.prepare();c.seekTo(5000) }
-            await("Retained audio must load without the provider") { c.playbackState==Player.STATE_READY }
-            await("Offline lyrics must stay synchronized") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第二句" }
+            awaitOnMain("Retained audio must load without the provider") { c.playbackState==Player.STATE_READY }
+            awaitOnMain("Offline lyrics must stay synchronized") { a.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第二句" }
             for((name,bytes) in fixtures) assertArrayEquals("Audio files must not be rewritten",bytes,File(folder,name).readBytes())
         } finally {
             onMain { controller?.release();activity?.finish();app.media.removeOffline(remote);previousRequirements?.let { app.media.downloadManager.requirements=it } }

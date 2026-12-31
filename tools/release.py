@@ -70,6 +70,11 @@ def validate(tag, history=False, root=ROOT):
     return current
 
 
+def valid_client_config(config):
+    return (isinstance(config, dict) and set(config) == {'clientId', 'signKey'}
+            and all(isinstance(value, str) and value.strip() for value in config.values()))
+
+
 def signing_inputs(environ):
     missing = [name for name in REQUIRED_SECRETS if not environ.get(name)]
     if missing:
@@ -81,8 +86,7 @@ def signing_inputs(environ):
         raise ReleaseError('Invalid keystore encoding or client JSON (values withheld)') from None
     if not keystore or len(keystore) > 1048576:
         raise ReleaseError('Keystore is empty or too large')
-    if (not isinstance(config, dict) or set(config) != {'clientId', 'signKey'}
-            or any(not isinstance(v, str) or not v.strip() for v in config.values())):
+    if not valid_client_config(config):
         raise ReleaseError('Client JSON must contain only nonempty clientId and signKey; no user credentials')
     return keystore, config
 
@@ -151,7 +155,7 @@ def package(tag, root=ROOT, environ=os.environ):
             config = json.loads(archive.read('assets/quark_cli_client.json'))
         except (KeyError, ValueError):
             raise ReleaseError('Release APK lacks a valid Quark client configuration') from None
-        if set(config) != {'clientId', 'signKey'} or any(not isinstance(v, str) or not v.strip() for v in config.values()):
+        if not valid_client_config(config):
             raise ReleaseError('Release client configuration is incomplete or contains unexpected fields')
     commit = command(['git', 'rev-parse', 'HEAD'], root)
     notes = release_notes(current['name'], commit, root)

@@ -124,15 +124,18 @@ class LibraryDatabase(context: Context) : SQLiteOpenHelper(context, "cruise-libr
         pruneQueues(db)
         pruneMissingTracks(db, retainedTrackIds, null)
     }
-    fun saveQueue(snapshot: PlaybackSnapshot) = transaction { db ->
-        require(snapshot.entries.isNotEmpty())
-        backupCheckpoint(db)
+    private fun insertQueueEntries(db: SQLiteDatabase, snapshot: PlaybackSnapshot) {
         snapshot.entries.forEachIndexed { index, entry ->
             db.insertOrThrow("queue_items", null, ContentValues().apply {
                 put("revision", snapshot.revision); put("ordinal", index); put("original", entry.originalIndex)
                 put("track_id", entry.track.id); put("payload", JsonCodec.encode(entry.track))
             })
         }
+    }
+    fun saveQueue(snapshot: PlaybackSnapshot) = transaction { db ->
+        require(snapshot.entries.isNotEmpty())
+        backupCheckpoint(db)
+        insertQueueEntries(db, snapshot)
         writeCheckpoint(db, snapshot)
         pruneQueues(db)
     }
@@ -157,12 +160,7 @@ class LibraryDatabase(context: Context) : SQLiteOpenHelper(context, "cruise-libr
             db.delete("source_paths", "source_id=?", arrayOf(id))
             db.delete("source_access", "source_id=?", arrayOf(id))
         }
-        remaining.entries.forEachIndexed { index, entry ->
-            db.insertOrThrow("queue_items", null, ContentValues().apply {
-                put("revision", remaining.revision); put("ordinal", index); put("original", entry.originalIndex)
-                put("track_id", entry.track.id); put("payload", JsonCodec.encode(entry.track))
-            })
-        }
+        insertQueueEntries(db, remaining)
         if (remaining.entries.isNotEmpty()) writeCheckpoint(db, remaining)
     }
     fun restore(): PlaybackSnapshot = readableDatabase.rawQuery("SELECT revision,item_index,position,intent,repeat_mode,shuffled FROM checkpoints ORDER BY id", null).use { c ->

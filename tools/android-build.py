@@ -24,20 +24,18 @@ if env.get('CRUISE_CURL_MAVEN') == '1':
     init = Path(temporary.name) / 'repositories.gradle'
     url = f'http://127.0.0.1:{server.server_address[1]}'
     init.write_text('''settingsEvaluated { settings ->
-  settings.pluginManagement.repositories {
-    clear()
-    mavenCentral()
-    maven {
-      url = uri("URL"); allowInsecureProtocol = true
-      content { includeGroupByRegex("com[.]android.*"); includeGroupByRegex("androidx[.].*"); includeGroupByRegex("com[.]google[.]android.*"); includeGroup("com.google.testing.platform") }
-    }
-  }
-  settings.dependencyResolutionManagement.repositories {
-    clear()
-    mavenCentral()
-    maven {
-      url = uri("URL"); allowInsecureProtocol = true
-      content { includeGroupByRegex("com[.]android.*"); includeGroupByRegex("androidx[.].*"); includeGroupByRegex("com[.]google[.]android.*"); includeGroup("com.google.testing.platform") }
+  [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+    repos.clear()
+    repos.mavenCentral()
+    repos.maven {
+      url = uri("URL")
+      allowInsecureProtocol = true
+      content {
+        includeGroupByRegex("com[.]android.*")
+        includeGroupByRegex("androidx[.].*")
+        includeGroupByRegex("com[.]google[.]android.*")
+        includeGroup("com.google.testing.platform")
+      }
     }
   }
 }

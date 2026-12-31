@@ -44,11 +44,7 @@ jobs:
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease
 
       - name: Verify native FLAC decoding on the runner
-        run: |
-          cmake -S android-app/decoder-flac/src/main/jni -B android-app/decoder-flac/build/host -DCMAKE_BUILD_TYPE=Release -DWITH_ASM=OFF
-          cmake --build android-app/decoder-flac/build/host --target flacJNI -j 2
-          cd android-app
-          ./gradlew --no-daemon :app:testDebugUnitTest -PnativeFlacLibraryDir=../decoder-flac/build/host
+        run: bash tools/test-flac.sh
 
       - name: Build the release variant without signing or publishing
         working-directory: android-app

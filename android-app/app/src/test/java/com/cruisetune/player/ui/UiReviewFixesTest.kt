@@ -32,7 +32,6 @@ class UiReviewFixesTest {
         val app=RuntimeEnvironment.getApplication()
         shadowOf(app).declareComponentUnbindable(android.content.ComponentName(app,com.cruisetune.player.playback.PlaybackService::class.java))
     }
-    private fun views(view:View):List<View> = listOf(view) + if(view is ViewGroup)(0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun emptyLibraryAddMusicLabelFitsAndOpensSources() {
         for((w,h,font) in listOf(Triple(640,360,1f),Triple(640,360,1.6f),Triple(360,640,1.6f))) {
@@ -142,8 +141,7 @@ class UiReviewFixesTest {
     private fun measure(activity:MainActivity,width:Int,height:Int) {
         androidx.core.view.ViewCompat.dispatchApplyWindowInsets(activity.findViewById(R.id.player_root),
             androidx.core.view.WindowInsetsCompat.Builder().setInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars(),androidx.core.graphics.Insets.of(0,24,0,0)).build())
-        activity.window.decorView.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
-        activity.window.decorView.layout(0,0,width,height)
+        measureExactly(activity.window.decorView, width, height)
         shadowOf(Looper.getMainLooper()).idle()
     }
     @Test fun steeringSettingsPersistMappingsAndKeepLargeTouchTargets() {

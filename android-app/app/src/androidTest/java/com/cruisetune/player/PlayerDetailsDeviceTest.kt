@@ -53,15 +53,6 @@ class PlayerDetailsDeviceTest {
         File(app.getExternalFilesDir(null),name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         bitmap.recycle()
     }
-    private fun await(message:String, condition:()->Boolean) {
-        val deadline=SystemClock.elapsedRealtime()+15000
-        while(SystemClock.elapsedRealtime()<deadline) {
-            var ready=false;onMain { ready=condition() }
-            if(ready)return
-            SystemClock.sleep(50)
-        }
-        fail(message)
-    }
 
     @Test fun tagsSidecarLyricsAndOfflineDownloadWorkThroughThePlayer() {
         check(app.packageName.endsWith(".authcheck")) { "Use the isolated validation application" }
@@ -115,10 +106,10 @@ class PlayerDetailsDeviceTest {
                 lateinit var result:com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.SessionResult>
                 onMain { result=c.sendCustomCommand(SessionCommand(PlaybackService.PLAY_TRACK,Bundle.EMPTY),Bundle().apply { putString("trackId",track.id);putString("sourceId",track.sourceId) }) }
                 assertEquals(0,result.get(10,TimeUnit.SECONDS).resultCode)
-                await("FLAC should be ready") { c.playbackState==Player.STATE_READY }
+                awaitOnMain("FLAC should be ready") { c.playbackState==Player.STATE_READY }
             }
             play(local)
-            await("Artist, album and cover must come from FLAC metadata") {
+            awaitOnMain("Artist, album and cover must come from FLAC metadata") {
                 c.mediaMetadata.artist?.toString()=="Demo Artist" && c.mediaMetadata.albumTitle?.toString()=="Demo Album" && c.mediaMetadata.artworkData != null
             }
             ensureDetails()
@@ -131,7 +122,7 @@ class PlayerDetailsDeviceTest {
                 c.pause();c.seekTo(1000)
                 activity.findViewById<View>(R.id.player_lyrics_toggle).performClick()
             }
-            await("LRC current and next cues should be visible") {
+            awaitOnMain("LRC current and next cues should be visible") {
                 activity.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="合成第一句" &&
                     activity.findViewById<TextView>(R.id.player_lyric_next).text.toString()=="合成第二句"
             }
@@ -156,11 +147,11 @@ class PlayerDetailsDeviceTest {
                 assertEquals(1000L,c.currentPosition)
                 finish.invoke(activity,1000)
             }
-            await("Releasing the preview must commit the seek") { c.currentPosition==6000L }
+            awaitOnMain("Releasing the preview must commit the seek") { c.currentPosition==6000L }
             onMain { c.seekTo(5000) }
-            await("Seeking must update paused lyrics") { activity.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="合成第二句" }
+            awaitOnMain("Seeking must update paused lyrics") { activity.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="合成第二句" }
             onMain { c.seekTo(1000) }
-            await("Seeking backwards must restore the earlier cue") { activity.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="合成第一句" }
+            awaitOnMain("Seeking backwards must restore the earlier cue") { activity.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="合成第一句" }
             var originalInset=0
             onMain {
                 originalInset=activity.findViewById<View>(R.id.player_root).paddingTop
@@ -168,14 +159,14 @@ class PlayerDetailsDeviceTest {
                 assertEquals("Demo Track",activity.findViewById<TextView>(R.id.player_title).text.toString())
                 activity.findViewById<View>(R.id.player_play).performClick()
             }
-            await("Expanded details must retain system-bar insets") { activity.findViewById<View>(R.id.player_root).paddingTop==originalInset }
-            await("Expanded details must allow playing directly") { c.playWhenReady }
+            awaitOnMain("Expanded details must retain system-bar insets") { activity.findViewById<View>(R.id.player_root).paddingTop==originalInset }
+            awaitOnMain("Expanded details must allow playing directly") { c.playWhenReady }
             onMain { activity.findViewById<View>(R.id.player_play).performClick() }
-            await("Expanded details must allow pausing directly") { !c.playWhenReady }
+            awaitOnMain("Expanded details must allow pausing directly") { !c.playWhenReady }
             onMain { activity.findViewById<View>(R.id.player_next).performClick() }
-            await("Expanded details must allow the next track") { c.currentMediaItem?.mediaId==second.id }
+            awaitOnMain("Expanded details must allow the next track") { c.currentMediaItem?.mediaId==second.id }
             onMain { activity.findViewById<View>(R.id.player_previous).performClick() }
-            await("Expanded details must allow the previous track") { c.currentMediaItem?.mediaId==local.id }
+            awaitOnMain("Expanded details must allow the previous track") { c.currentMediaItem?.mediaId==local.id }
             capture("details-expanded.png")
             onMain { activity.findViewById<View>(R.id.player_details_navigation).performClick() }
             onMain { assertNotNull(activity.findViewById<View>(R.id.player_list)) }
@@ -188,14 +179,14 @@ class PlayerDetailsDeviceTest {
             }
             play(remote)
             onMain { c.pause() }
-            await("Stream cache must still offer explicit offline retention") { activity.findViewById<TextView>(R.id.player_offline).text.toString()=="保留离线" }
+            awaitOnMain("Stream cache must still offer explicit offline retention") { activity.findViewById<TextView>(R.id.player_offline).text.toString()=="保留离线" }
             onMain {
                 activity.findViewById<View>(R.id.player_offline).performClick()
                 assertEquals("下载中",activity.findViewById<TextView>(R.id.player_offline).text.toString())
                 assertFalse(activity.findViewById<View>(R.id.player_offline).isEnabled)
             }
             try {
-                await("The finished offline download must be shown as retained") { activity.findViewById<TextView>(R.id.player_offline).text.toString()=="已保留" }
+                awaitOnMain("The finished offline download must be shown as retained") { activity.findViewById<TextView>(R.id.player_offline).text.toString()=="已保留" }
             } catch (failure:AssertionError) {
                 val download=app.offlineIndex.getDownload(remote.cacheKey)
                 var detail=""
@@ -215,7 +206,7 @@ class PlayerDetailsDeviceTest {
             onMain { c.pause() }
             click("移除当前歌曲的离线下载")
             click("移除")
-            await("Removal must finish for the confirmed track") {
+            awaitOnMain("Removal must finish for the confirmed track") {
                 activity.findViewById<TextView>(R.id.player_offline).text=="保留离线"
             }
             assertNull(app.offlineIndex.getDownload(remote.cacheKey))

@@ -113,6 +113,13 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError):
             release.signing_inputs(dict(self.env, ANDROID_KEYSTORE_BASE64='%%%'))
 
+    def test_both_client_checks_reject_non_object_json(self):
+        self.env['QUARK_CLIENT_CONFIG_JSON'] = '["clientId", "signKey"]'
+        with self.assertRaises(release.ReleaseError):
+            release.signing_inputs(self.env)
+        with self.assertRaises(release.ReleaseError):
+            self.package()
+
     def test_prepare_and_cleanup_own_only_temporary_files(self):
         release.prepare(self.root, self.env)
         key = self.root / 'runner/cruise-release-signing/release.keystore'

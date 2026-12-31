@@ -15,8 +15,7 @@ class CruiseApplication : Application() {
     val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
-            val host = request.url.host
-            val trusted = listOf("quark.cn", "uc.cn", "ucweb.com").any { host == it || host.endsWith(".$it") }
+            val trusted = QuarkApi.isWebHost(request.url.host)
             chain.proceed(if (trusted) request else request.newBuilder().removeHeader("Cookie").removeHeader("Authorization").build())
         }.build() }
     val streamHttp by lazy { http.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).addNetworkInterceptor(com.cruisetune.player.playback.RangeValidationInterceptor()).build() }

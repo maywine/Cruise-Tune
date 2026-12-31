@@ -14,6 +14,11 @@ import org.junit.Before
 import org.junit.Test
 
 class QuarkApiTest {
+    @Test fun webDomainsRequireAnExactHostOrSubdomain() {
+        for (host in listOf("quark.cn", "drive.uc.cn", "cdn.ucweb.com")) assertTrue(QuarkApi.isWebHost(host))
+        for (host in listOf("evilquark.cn", "uc.cn.example.org", "ucweb.com.example.org")) assertFalse(QuarkApi.isWebHost(host))
+    }
+
     private lateinit var server: MockWebServer
     private lateinit var api: QuarkApi
     private var cookie = "__pus=account; __puus=old-session"

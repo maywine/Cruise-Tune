@@ -33,13 +33,6 @@ class PlaybackOrderDeviceTest {
     private val instrument=InstrumentationRegistry.getInstrumentation()
     private val app=instrument.targetContext.applicationContext as CruiseApplication
     private fun main(block:()->Unit)=instrument.runOnMainSync(block)
-    private fun await(message:String,condition:()->Boolean) {
-        val end=SystemClock.elapsedRealtime()+15000
-        while(SystemClock.elapsedRealtime()<end) {
-            var done=false;main { done=condition() };if(done)return;SystemClock.sleep(50)
-        }
-        fail(message)
-    }
     private fun views(view:View):List<View> = listOf(view)+if(view is ViewGroup)(0 until view.childCount).flatMap { views(view.getChildAt(it)) } else emptyList()
 
     private fun sessionPlayer():Player {
@@ -101,14 +94,14 @@ class PlaybackOrderDeviceTest {
                 assertEquals(0,result.get(10,TimeUnit.SECONDS).resultCode)
             }
             command(PlaybackService.PLAY_TRACK,Bundle().apply { putString("trackId",tracks[2].id);putString("sourceId",source.id) })
-            await("Synthetic audio must load") { c.playbackState==Player.STATE_READY && screen.findViewById<View>(R.id.player_order_toggle).isEnabled }
+            awaitOnMain("Synthetic audio must load") { c.playbackState==Player.STATE_READY && screen.findViewById<View>(R.id.player_order_toggle).isEnabled }
             main { c.pause();c.seekTo(12000);c.repeatMode=Player.REPEAT_MODE_ONE }
-            await("Paused seek must finish") { engine!!.playbackState==Player.STATE_READY && engine!!.currentPosition==12000L && !engine!!.playWhenReady }
+            awaitOnMain("Paused seek must finish") { engine!!.playbackState==Player.STATE_READY && engine!!.currentPosition==12000L && !engine!!.playWhenReady }
             main { screen.findViewById<View>(R.id.player_repeat_toggle).performClick() }
-            await("Queue loop must be enabled independently of playback order") {
+            awaitOnMain("Queue loop must be enabled independently of playback order") {
                 c.repeatMode==Player.REPEAT_MODE_ALL && screen.findViewById<View>(R.id.player_repeat_toggle).isSelected
             }
-            fun waitOrder(random:Boolean) = await("Mode must reflect the committed queue state") {
+            fun waitOrder(random:Boolean) = awaitOnMain("Mode must reflect the committed queue state") {
                 c.sessionExtras.getBoolean("shuffled")==random && c.playbackState==Player.STATE_READY &&
                     screen.findViewById<TextView>(R.id.player_order_toggle).text.toString().contains(if(random)"随机"else"顺序") &&
                     screen.findViewById<View>(R.id.player_order_toggle).isEnabled
@@ -138,7 +131,7 @@ class PlaybackOrderDeviceTest {
                 assertEquals(12000L,c.currentPosition);assertFalse(c.playWhenReady)
                 c.play()
             }
-            await("Synthetic audio must play") { engine!!.isPlaying }
+            awaitOnMain("Synthetic audio must play") { engine!!.isPlaying }
             assertProgressAdvances(engine!!,tracks[2].id)
             main { engine!!.addListener(stateListener) }
             for(random in listOf(true,false)) {
@@ -152,10 +145,10 @@ class PlaybackOrderDeviceTest {
                 }
             }
             main { c.pause();c.seekTo(18000) }
-            await("Paused retry position must be applied") { engine!!.playbackState==Player.STATE_READY && engine!!.currentPosition==18000L && !engine!!.playWhenReady }
+            awaitOnMain("Paused retry position must be applied") { engine!!.playbackState==Player.STATE_READY && engine!!.currentPosition==18000L && !engine!!.playWhenReady }
             main { stateChanges.clear() }
             command(PlaybackService.RETRY,Bundle.EMPTY)
-            await("Explicit retry must resume playback") { engine!!.isPlaying }
+            awaitOnMain("Explicit retry must resume playback") { engine!!.isPlaying }
             main {
                 assertTrue("Retry must stop the old load",Player.STATE_IDLE in stateChanges)
                 assertTrue("Retry must prepare a new load",Player.STATE_BUFFERING in stateChanges)

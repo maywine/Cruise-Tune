@@ -47,16 +47,9 @@ class SourcePanelTest {
         RuntimeEnvironment.setFontScale(1.6f)
     }
 
-    private fun descendants(view:View):List<View> = listOf(view)+
-        if(view is ViewGroup)(0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
-    private fun buttons(dialog:AlertDialog)=descendants(dialog.window!!.decorView).filterIsInstance<TouchButton>()
-    private fun measure(view:View,width:Int,height:Int) {
-        view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
-        view.layout(0,0,width,height)
-    }
+    private fun buttons(dialog:AlertDialog)=views(dialog.window!!.decorView).filterIsInstance<TouchButton>()
     private fun open(activity:MainActivity) {
-        descendants(activity.window.decorView).filterIsInstance<TouchButton>().single { it.text=="来源" }.performClick()
+        views(activity.window.decorView).filterIsInstance<TouchButton>().single { it.text=="来源" }.performClick()
         main.idle()
     }
 
@@ -82,12 +75,12 @@ class SourcePanelTest {
         seed(media.offline)
         val owner=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
-            descendants(owner.get().window.decorView).filterIsInstance<TouchButton>().single { it.text=="设置" }.performClick()
+            views(owner.get().window.decorView).filterIsInstance<TouchButton>().single { it.text=="设置" }.performClick()
             val settings=latest
             buttons(settings).single { it.text=="缓存与离线" }.performClick()
             val clear=buttons(settings).single { it.text=="清理流式缓存" }
             await { clear.isEnabled }
-            assertTrue(descendants(settings.window!!.decorView).filterIsInstance<TextView>().any {
+            assertTrue(views(settings.window!!.decorView).filterIsInstance<TextView>().any {
                 it.text.contains("流式缓存") && it.text.contains("离线下载") && it.text.contains("/")
             })
             assertFalse(buttons(settings).single { it.text=="保留当前歌曲离线" }.isShown)
@@ -117,11 +110,11 @@ class SourcePanelTest {
             open(owner.get())
             val parent=latest
             val root=parent.window!!.decorView
-            measure(root,608,336)
+            measureExactly(root,608,336)
             val items=buttons(parent)
             assertEquals(6,items.filter { it.text.startsWith("目录 ") }.map { it.text }.distinct().size)
             assertTrue(items.any { it.text.contains("专辑 s2 / 收藏") && it.text.contains("1 首") })
-            val scroll=descendants(root).filterIsInstance<ScrollView>().single { it.isShown && it.canScrollVertically(1) }
+            val scroll=views(root).filterIsInstance<ScrollView>().single { it.isShown && it.canScrollVertically(1) }
             scroll.scrollTo(0,110)
             val position=scroll.scrollY
             assertTrue(position>0)
@@ -165,8 +158,8 @@ class SourcePanelTest {
             val choose=buttons(picker).single { it.text=="使用当前目录" }
             await { choose.isEnabled }
             val decor=picker.window!!.decorView as ViewGroup
-            measure(decor,608,336)
-            val list=descendants(decor).filterIsInstance<ScrollView>().single { it.isShown && it.canScrollVertically(1) }
+            measureExactly(decor,608,336)
+            val list=views(decor).filterIsInstance<ScrollView>().single { it.isShown && it.canScrollVertically(1) }
             fun bounds():Rect {
                 val rect=Rect(0,0,choose.width,choose.height)
                 decor.offsetDescendantRectToMyCoords(choose,rect)
@@ -187,7 +180,7 @@ class SourcePanelTest {
             await { use.isEnabled }
             buttons(reopened).first { it.text.startsWith("专辑 ") }.performClick()
             await { use.isEnabled }
-            descendants(reopened.window!!.decorView).filterIsInstance<CalmSwitch>().single().isChecked=false
+            views(reopened.window!!.decorView).filterIsInstance<CalmSwitch>().single().isChecked=false
             use.performClick()
             await { app.library.state.value.sources.size==1 && app.library.state.value.scanning==null }
             val saved=app.library.state.value.sources.single()
@@ -210,7 +203,7 @@ class SourcePanelTest {
                 RuntimeEnvironment.setFontScale(1.6f)
                 val login=QrLoginLayout(app)
                 login.configure("二维码","用手机夸克扫码",listOf("刷新" to {},"授权码" to {},"打开授权页" to {}))
-                measure(login,width,height)
+                measureExactly(login,width,height)
                 val qr=login.qr
                 assertEquals(qr.width,qr.height)
                 assertTrue(qr.width>=144)

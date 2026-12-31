@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.media3.common.Player
@@ -35,13 +34,6 @@ class TrackTransitionDeviceTest {
     private val instrument=InstrumentationRegistry.getInstrumentation()
     private val app=instrument.targetContext.applicationContext as CruiseApplication
     private fun main(block:()->Unit)=instrument.runOnMainSync(block)
-    private fun await(message:String,condition:()->Boolean) {
-        val end=SystemClock.elapsedRealtime()+15000
-        while(SystemClock.elapsedRealtime()<end) {
-            var done=false;main { done=condition() };if(done)return;SystemClock.sleep(50)
-        }
-        fail(message)
-    }
     private fun size(value:Int)=byteArrayOf((value ushr 21).toByte(),((value ushr 14) and 127).toByte(),
         ((value ushr 7) and 127).toByte(),(value and 127).toByte())
     private fun frame(id:String,bytes:ByteArray)=id.toByteArray(Charsets.US_ASCII)+size(bytes.size)+byteArrayOf(0,0)+bytes
@@ -102,12 +94,12 @@ class TrackTransitionDeviceTest {
                     MainActivity::class.java.getDeclaredMethod("showTrackDetails").apply { isAccessible=true }.invoke(screen)
             }
             fun artwork()=MainActivity::class.java.getDeclaredField("artworkBitmap").apply { isAccessible=true }.get(screen) as Bitmap?
-            fun ready(track:Track) = await("${track.title} must become ready") {
+            fun ready(track:Track) = awaitOnMain("${track.title} must become ready") {
                 c.currentMediaItem?.mediaId==track.id && c.playbackState==Player.STATE_READY && app.playbackMetadata.value.forTrack(track.id)?.lyrics!=null
             }
             fun firstVisible() {
                 ready(first);main { ensureDetails();c.pause();c.seekTo(1000) }
-                await("First song must show its own tags") {
+                awaitOnMain("First song must show its own tags") {
                     screen.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="内嵌第一句" && artwork()!=null
                 }
             }
@@ -119,19 +111,19 @@ class TrackTransitionDeviceTest {
             }
             fun bareVisible() {
                 ready(bare)
-                await("Untagged MP3 must not use cached embedded lyrics") {
+                awaitOnMain("Untagged MP3 must not use cached embedded lyrics") {
                     screen.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="未找到内嵌歌词或同名 .lrc 歌词"
                 }
                 main { noPreviousTags();assertNull(c.mediaMetadata.artworkData) }
             }
             fun bareSelected() {
                 // onEvents renders on the next looper iteration, not inside performClick().
-                await("The selected title must update") { screen.findViewById<TextView>(R.id.player_title).text.toString()==bare.title }
+                awaitOnMain("The selected title must update") { screen.findViewById<TextView>(R.id.player_title).text.toString()==bare.title }
                 main { noPreviousTags() }
             }
             fun thirdVisible() {
                 ready(third);main { ensureDetails();c.seekTo(1000) }
-                await("Third song must display its different cover and lyrics") {
+                awaitOnMain("Third song must display its different cover and lyrics") {
                     screen.findViewById<TextView>(R.id.player_lyric_current).text.toString()=="第三首自己的歌词" && artwork()?.getPixel(0,0)==Color.BLUE
                 }
             }
@@ -149,7 +141,7 @@ class TrackTransitionDeviceTest {
             main { screen.findViewById<View>(R.id.player_previous).performClick() }
             firstVisible()
             main { screen.findViewById<View>(R.id.player_next).performClick() }
-            await("Previous command must reflect the newly selected item") {
+            awaitOnMain("Previous command must reflect the newly selected item") {
                 uiController.currentMediaItem?.mediaId==bare.id && uiController.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             }
             main { screen.findViewById<View>(R.id.player_previous).performClick() }
@@ -166,7 +158,7 @@ class TrackTransitionDeviceTest {
             thirdVisible()
 
             main { c.repeatMode=Player.REPEAT_MODE_OFF;c.seekTo(0,59950);c.play() }
-            await("Natural track completion must advance to B") { c.currentMediaItem?.mediaId==bare.id }
+            awaitOnMain("Natural track completion must advance to B") { c.currentMediaItem?.mediaId==bare.id }
             main { c.pause() };bareVisible()
             assertArrayEquals(firstBytes,firstFile.readBytes());assertArrayEquals(body,bareFile.readBytes())
         } finally {

@@ -103,21 +103,13 @@ class GateRegressionDeviceTest {
             assertTrue(StatFs(app.filesDir.absolutePath).availableBytes - media.reserveBytes > 16 * 1024)
             main { failure = runCatching { media.keepOffline(selected) }.exceptionOrNull() }
             assertNull("The existing sparse cache leaves only 16 KiB to allocate", failure)
-            await("The resumed request must reach the download manager") { app.offlineIndex.getDownload(selected.cacheKey) != null }
+            awaitUntil("The resumed request must reach the download manager") { app.offlineIndex.getDownload(selected.cacheKey) != null }
         } finally {
             main { media.downloadManager.removeDownload(selected.cacheKey) }
-            await("The synthetic download must be removed") { app.offlineIndex.getDownload(selected.cacheKey) == null }
+            awaitUntil("The synthetic download must be removed") { app.offlineIndex.getDownload(selected.cacheKey) == null }
             cache.removeResource(selected.cacheKey)
             assertEquals(0L, cache.getCachedBytes(selected.cacheKey, 0, total))
         }
     }
 
-    private fun await(message: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 15_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (condition()) return
-            SystemClock.sleep(50)
-        }
-        fail(message)
-    }
 }

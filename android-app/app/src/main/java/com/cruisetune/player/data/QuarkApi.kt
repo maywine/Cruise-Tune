@@ -18,16 +18,20 @@ import org.json.JSONObject
 
 /** Read-only adapter for the user's own Quark web session. No borrowed app keys. */
 class QuarkApi(
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val readCookie: () -> String?,
     private val saveCookie: (String) -> Unit,
     private val base: HttpUrl = "https://drive-pc.quark.cn/1/clouddrive/".toHttpUrl(),
     private val cookieLock: Any = Any(),
     private val cookieRevision: () -> Any? = readCookie,
 ) : MusicProvider {
+    private val transport = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private class CookieSnapshot(val value: String, val revision: Any?)
     private class Reply(val json: JSONObject, val cookie: String)
     companion object {
+        private val webDomains = listOf("quark.cn", "uc.cn", "ucweb.com")
+        internal fun isWebHost(host: String) = webDomains.any { host == it || host.endsWith(".$it") }
+
         const val USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         const val PC_CLIENT_VERSION = "2.5.56"
         const val PC_DOWNLOAD_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/$PC_CLIENT_VERSION Chrome/100.0.4896.160 Electron/18.3.5.12-a038f7b798 Safari/537.36 Channel/pckk_other_ch"
@@ -89,8 +93,7 @@ class QuarkApi(
             val match = (0 until data.length()).map { data.getJSONObject(it) }.firstOrNull { it.optString("fid", fileId) == fileId }
                 ?: throw UserError("夸克返回的下载文件不匹配")
             val url = match.optString("download_url").ifEmpty { throw UserError("夸克尚未提供可用下载地址") }.toHttpUrl()
-            val trusted = listOf("quark.cn", "uc.cn", "ucweb.com").any { url.host == it || url.host.endsWith(".$it") }
-            if (url.scheme != "https" || !trusted) throw UserError("夸克下载域名已变化，需要更新接入适配")
+            if (url.scheme != "https" || !isWebHost(url.host)) throw UserError("夸克下载域名已变化，需要更新接入适配")
             return ReadRequest(url.toString(), mapOf("Cookie" to reply.cookie, "Referer" to REFERER, "User-Agent" to PC_DOWNLOAD_USER_AGENT))
         }
         error("Unreachable download resolution state")
@@ -107,7 +110,6 @@ class QuarkApi(
         val builder = Request.Builder().url(url).header("Referer", REFERER)
             .header("User-Agent", userAgent).header("Accept", "application/json")
         if (body != null) builder.post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-        val transport = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
         for (attempt in 0..2) {
             currentCoroutineContext().ensureActive()
             val sent = snapshot()

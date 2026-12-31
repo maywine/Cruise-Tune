@@ -38,16 +38,6 @@ class DeletedQuarkTrackDeviceTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val app = instrument.targetContext.applicationContext as CruiseApplication
     private fun main(block: () -> Unit) = instrument.runOnMainSync(block)
-    private fun await(message: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 15000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            var passed = false
-            main { passed = condition() }
-            if (passed) return
-            SystemClock.sleep(50)
-        }
-        fail(message)
-    }
     private fun capture(name: String) {
         instrument.uiAutomation.takeScreenshot()?.let { bitmap ->
             File(app.getExternalFilesDir(null), name).outputStream().use {
@@ -115,7 +105,7 @@ class DeletedQuarkTrackDeviceTest {
             }
 
             play(tracks[0])
-            await("Confirmed missing file should advance to the next real queue item") {
+            awaitOnMain("Confirmed missing file should advance to the next real queue item") {
                 c.currentMediaItem?.mediaId == tracks[1].id && c.isPlaying &&
                     c.sessionExtras.getStringArrayList("missingTrackIds")?.contains(tracks[0].id) == true
             }
@@ -124,7 +114,7 @@ class DeletedQuarkTrackDeviceTest {
                 assertEquals(Player.REPEAT_MODE_ALL, c.repeatMode)
                 (MainActivity::class.java.getDeclaredField("queueTab").apply { isAccessible = true }.get(screen) as View).performClick()
             }
-            await("Queue row should show the missing marker") {
+            awaitOnMain("Queue row should show the missing marker") {
                 val list = screen.findViewById<RecyclerView>(R.id.player_list)
                 val holder = list.findViewHolderForAdapterPosition(0) as? TrackAdapter.Holder
                 holder?.title?.text?.toString() == "云端失效 · 失效歌曲" &&
@@ -135,7 +125,7 @@ class DeletedQuarkTrackDeviceTest {
 
             main { c.pause() }
             play(tracks[2])
-            await("Unconfirmed error should stay on its song") {
+            awaitOnMain("Unconfirmed error should stay on its song") {
                 c.currentMediaItem?.mediaId == tracks[2].id && c.playerError != null
             }
             SystemClock.sleep(1000)
@@ -154,7 +144,7 @@ class DeletedQuarkTrackDeviceTest {
             goodBecomesMissing.set(true)
             val requestsBeforeCachedPlayback = goodResolutions.get()
             play(tracks[1])
-            await("Complete cache should play despite cloud deletion") {
+            awaitOnMain("Complete cache should play despite cloud deletion") {
                 c.currentMediaItem?.mediaId == tracks[1].id && c.isPlaying && c.currentPosition >= 1500
             }
             main {

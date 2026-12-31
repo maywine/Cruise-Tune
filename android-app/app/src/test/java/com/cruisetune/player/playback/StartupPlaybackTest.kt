@@ -35,8 +35,6 @@ import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowStatFs
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -56,11 +54,7 @@ class StartupPlaybackTest {
         ShadowStatFs.registerStats(app.filesDir.absolutePath, 2000000, 1500000, 1500000)
         RuntimeEnvironment.setQualifiers("w960dp-h540dp-land-mdpi")
         app.preferences.edit().putBoolean("resumeOnOpen", true).putBoolean("prefetchNextTracks", false).commit()
-        val audio = ByteBuffer.allocate(44 + 8000 * 2 * 60).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
-            putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
-            put("data".toByteArray()); putInt(capacity() - 44)
-        }.array()
+        val audio = silentWav(60)
         val file = File(app.cacheDir, "startup.wav").apply { writeBytes(audio) }
         val source = MusicSource("startup", SourceKind.LOCAL, "Synthetic", "test")
         val tracks = (0..1).map { Track("startup-$it", source.id, "file-$it", "Song $it",
@@ -71,15 +65,6 @@ class StartupPlaybackTest {
             1, 12_345, playIntent = false, repeatMode = Player.REPEAT_MODE_ALL))
     }
 
-    private fun await(message: String, diagnostic: () -> String = { "" }, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + 8_000_000_000L
-        while (System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
-            if (condition()) return
-            Thread.sleep(5)
-        }
-        fail("$message ${diagnostic()}")
-    }
 
     private inner class Fixture : AutoCloseable {
         private val savedPositionMs = app.database.restore().positionMs
@@ -117,16 +102,16 @@ class StartupPlaybackTest {
 
         fun settleStartup() {
             val screen = checkNotNull(activity).get()
-            await("Activity must connect to the player") { ReflectionHelpers.getField<MediaController?>(screen, "controller") != null }
+            awaitPlayback("Activity must connect to the player") { ReflectionHelpers.getField<MediaController?>(screen, "controller") != null }
             val controller = ReflectionHelpers.getField<MediaController>(screen, "controller")
             // Wait for the commands sent on connection, including queue restoration, to finish.
             val barrier = controller.sendCustomCommand(SessionCommand(PlaybackService.DASHBOARD_RECHECK, Bundle.EMPTY), Bundle.EMPTY)
-            await("Startup commands must finish") { barrier.isDone }
+            awaitPlayback("Startup commands must finish") { barrier.isDone }
             assertEquals(SessionResult.RESULT_SUCCESS, barrier.get().resultCode)
         }
 
         fun assertPlayingAtSavedPosition() {
-            await("Restored audio must reach playing", diagnostic = {
+            awaitPlayback("Restored audio must reach playing", diagnostic = {
                 "state=${player.playbackState}, intent=${player.playWhenReady}, suppression=${player.playbackSuppressionReason}, " +
                     "position=${player.currentPosition}, error=${player.playerError}, playChanges=$playChanges"
             }) { player.isPlaying }
@@ -144,13 +129,13 @@ class StartupPlaybackTest {
 
         fun pause() {
             player.pause()
-            await("Pause must reach the playback thread") { ReflectionHelpers.getField<Int>(player, "pendingOperationAcks") == 0 }
+            awaitPlayback("Pause must reach the playback thread") { ReflectionHelpers.getField<Int>(player, "pendingOperationAcks") == 0 }
         }
 
         fun screenOff() {
             power.setIsInteractive(false)
             app.sendBroadcast(Intent(Intent.ACTION_SCREEN_OFF))
-            await("Screen-off must pause and persist") { !player.playWhenReady && !app.database.restore().playIntent }
+            awaitPlayback("Screen-off must pause and persist") { !player.playWhenReady && !app.database.restore().playIntent }
         }
 
         fun screenOn() {
@@ -178,7 +163,7 @@ class StartupPlaybackTest {
         StartupAudioTrack.advanceWithClock = true
         Fixture().use { f ->
             f.open()
-            await("Startup audio must have advanced before checking restoration") { f.player.isPlaying && f.player.currentPosition > 12_345L }
+            awaitPlayback("Startup audio must have advanced before checking restoration") { f.player.isPlaying && f.player.currentPosition > 12_345L }
             f.assertPlayingAtSavedPosition()
         }
     }
@@ -213,7 +198,7 @@ class StartupPlaybackTest {
             repeat(3) {
                 val position = f.player.currentPosition
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
-                await("Background audio must advance") { f.player.currentPosition > position }
+                awaitPlayback("Background audio must advance") { f.player.currentPosition > position }
             }
             f.settleStartup()
             assertTrue("Home / another app must not pause playback", f.player.isPlaying)

@@ -26,6 +26,12 @@ class QueuePolicyTest {
         assertNotEquals(stableHash("a:b", "c"), stableHash("a", "b:c"))
         assertEquals(track("1").cacheKey, track("1").copy(title = "renamed").cacheKey)
     }
+    @Test fun cachedKeyIsReusedAndCopiedTracksKeepVersionSpecificIdentity() {
+        val original = track("file")
+        assertSame(original.cacheKey, original.cacheKey)
+        assertNotEquals(original.cacheKey, original.copy(size = 42).cacheKey)
+        assertEquals(stableHash("source", "stable", "1", "20"), original.copy(contentIdentity = "stable").cacheKey)
+    }
     @Test fun naturalSortHandlesLongTrackNumbersWithoutIntegerOverflow() {
         val names = listOf("曲目10.flac", "曲目2.flac", "曲目1.flac", "曲目999999999999999999999.flac")
         assertEquals(listOf("曲目1.flac", "曲目2.flac", "曲目10.flac", "曲目999999999999999999999.flac"), names.sortedWith(NaturalOrder))

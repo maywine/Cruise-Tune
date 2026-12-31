@@ -60,8 +60,7 @@ class TrackDetailsViewTest {
         val repeat=view.findViewById<TouchButton>(R.id.player_repeat_toggle)
         view.updateOrder(false,true)
         view.updateRepeat(Player.REPEAT_MODE_OFF,true)
-        view.measure(View.MeasureSpec.makeMeasureSpec(520,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(120,View.MeasureSpec.EXACTLY))
-        view.layout(0,0,520,120)
+        measureExactly(view, 520, 120)
         assertEquals("顺序播放",order.text.toString())
         assertEquals("循环：关",repeat.text.toString())
         val buttons=listOf(R.id.player_lyrics_toggle,R.id.player_order_toggle,R.id.player_repeat_toggle,R.id.player_offline).map { view.findViewById<View>(it) }
@@ -79,8 +78,7 @@ class TrackDetailsViewTest {
                 view.update(null,null,false,LyricsState(),0,true,OfflineState.AVAILABLE,"在线")
                 view.updateOrder(shuffled,true,busy)
                 view.updateRepeat(if(shuffled) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF,true)
-                view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(280,View.MeasureSpec.EXACTLY))
-                view.layout(0,0,width,280)
+                measureExactly(view, width, 280)
                 val bounds=listOf(R.id.player_lyrics_toggle,R.id.player_order_toggle,R.id.player_repeat_toggle,R.id.player_offline).map { id ->
                     val button=view.findViewById<TextView>(id)
                     assertTrue("Touch width at $width / $font",button.width>=48)
@@ -102,8 +100,7 @@ class TrackDetailsViewTest {
         val state=LyricsState("song",LrcLyrics(emptyList(),text),"",true)
         fun update(show:Boolean) {
             details.update(null,null,show,state,0,true,OfflineState.LOCAL,"本地音乐")
-            details.measure(View.MeasureSpec.makeMeasureSpec(320,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY))
-            details.layout(0,0,320,400)
+            measureExactly(details, 320, 400)
         }
         update(true)
         val scroll=details.findViewById<android.widget.ScrollView>(R.id.player_lyric_scroll)
@@ -147,8 +144,7 @@ class TrackDetailsViewTest {
         val details=TrackDetailsView(RuntimeEnvironment.getApplication(),{}, {})
         fun bounds(artist:String?,album:String?):android.graphics.Rect {
             details.update(artist,album,false,LyricsState(),0,true,OfflineState.AVAILABLE,"在线")
-            details.measure(View.MeasureSpec.makeMeasureSpec(400,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(240,View.MeasureSpec.EXACTLY))
-            details.layout(0,0,400,240)
+            measureExactly(details, 400, 240)
             val art=details.findViewById<View>(R.id.player_artwork)
             return android.graphics.Rect(art.left,art.top,art.right,art.bottom)
         }

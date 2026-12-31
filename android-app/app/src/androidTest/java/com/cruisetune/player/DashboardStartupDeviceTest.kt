@@ -34,17 +34,10 @@ import java.util.concurrent.atomic.AtomicInteger
 class DashboardStartupDeviceTest {
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val app = instrument.targetContext.applicationContext as CruiseApplication
+    private fun await(message: String, condition: () -> Boolean) =
+        awaitOnMain(message, diagnostic = { "; ${app.dashboardStatus.value}" }, condition = condition)
+
     private fun main(block: () -> Unit) = instrument.runOnMainSync(block)
-    private fun await(message: String, condition: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + 15_000
-        while (SystemClock.elapsedRealtime() < deadline) {
-            var done = false
-            main { done = condition() }
-            if (done) return
-            SystemClock.sleep(50)
-        }
-        fail("$message; ${app.dashboardStatus.value}")
-    }
     private fun field(owner: Any, name: String): Any = owner.javaClass.getDeclaredField(name).apply {
         isAccessible = true
     }.get(owner)!!

@@ -40,7 +40,6 @@ class BottomClearanceTest {
         shadowOf(app).declareComponentUnbindable(ComponentName(app, PlaybackService::class.java))
     }
     @After fun clean() { app.preferences.edit().remove(BottomClearance.KEY).commit() }
-    private fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
     private fun insets(top: Int, bottom: Int) = WindowInsetsCompat.Builder()
         .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, top, 0, bottom)).build()
     private fun dispatchInsets(a: MainActivity, top: Int, bottom: Int) {
@@ -64,8 +63,7 @@ class BottomClearanceTest {
         repeat(2) {
             val height = a.window.attributes.height.takeIf { it > 0 } ?: h
             dispatchInsets(a, top, (bottom - (h - height)).coerceAtLeast(0))
-            a.window.decorView.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-            a.window.decorView.layout(0, 0, w, height)
+            measureExactly(a.window.decorView, w, height)
         }
         shadowOf(Looper.getMainLooper()).idle()
         // Robolectric's ViewRoot emits its default (zero-bottom) insets during layout.

@@ -28,7 +28,9 @@ data class Track(
     val durationMs: Long = 0,
     val contentIdentity: String = "",
 ) {
-    val cacheKey: String get() = stableHash(sourceId, contentIdentity.ifEmpty { fileId }, version, size.toString())
+    val cacheKey: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        stableHash(sourceId, contentIdentity.ifEmpty { fileId }, version, size.toString())
+    }
 }
 
 data class RemoteEntry(val id: String, val name: String, val isDirectory: Boolean, val size: Long, val modified: String)

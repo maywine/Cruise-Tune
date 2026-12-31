@@ -8,14 +8,10 @@ import android.os.PowerManager
 import androidx.media3.common.*
 import androidx.media3.datasource.*
 import androidx.media3.datasource.cache.*
-import androidx.media3.exoplayer.ExoPlaybackException
-import androidx.media3.exoplayer.ExoPlayer
 import com.cruisetune.player.CruiseApplication
 import com.cruisetune.player.core.*
-import java.io.EOFException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CountDownLatch
@@ -39,21 +35,10 @@ class RecoveryNetworkTest {
     @Before fun grantSamePackageReceiverPermission() {
         shadowOf(app).grantPermissions(app.packageName + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
     }
-    private val audio = ByteBuffer.allocate(44 + 8000 * 2 * 8).order(ByteOrder.LITTLE_ENDIAN).apply {
-        put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
-        putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
-        put("data".toByteArray()); putInt(capacity() - 44)
-    }.array()
+    private val audio = silentWav(8)
 
-    private fun await(message: String, diagnostic: () -> String = { "" }, condition: () -> Boolean) {
-        val deadline = System.nanoTime() + 15_000_000_000L
-        while (System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
-            if (condition()) return
-            Thread.sleep(5)
-        }
-        fail("$message ${diagnostic()}")
-    }
+    private fun await(message: String, diagnostic: () -> String = { "" }, condition: () -> Boolean) =
+        awaitPlayback(message, diagnostic, timeoutSeconds = 15, stepMillis = 20, condition = condition)
 
     private fun seed(): List<Track> {
         shadowOf(app.getSystemService(PowerManager::class.java)).setIsInteractive(true)
@@ -81,35 +66,19 @@ class RecoveryNetworkTest {
         HttpDataSource.HttpDataSourceException(SocketTimeoutException(), spec,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_READ)
 
-    private fun player(service: PlaybackService) = ReflectionHelpers.getField<ExoPlayer>(service, "player")
     private fun recovery(service: PlaybackService) = ReflectionHelpers.getField<Any?>(service, "recovery")
     private fun action(service: PlaybackService) = ReflectionHelpers.getField<Job?>(service, "recoveryAction")
     private fun invoke(service: PlaybackService, name: String) =
         PlaybackService::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(service)
 
     private fun injectRecovery(service: PlaybackService, track: Track) {
-        // A late seek/play acknowledgement contains the real engine state and would overwrite
-        // the synthetic error. Drain those commands before injecting an otherwise terminal state.
-        await("Player commands must settle before injecting recovery") {
-            ReflectionHelpers.getField<Int>(player(service), "pendingOperationAcks") == 0
-        }
+        service.awaitPlayerCommands()
         val c = Class.forName("com.cruisetune.player.playback.PlaybackService\$Recovery")
             .getDeclaredConstructor(Track::class.java, MediaCache.Bypass::class.java,
                 Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType)
             .apply { isAccessible = true }
         ReflectionHelpers.setField(service, "recovery", c.newInstance(track, app.media.beginBypass(track),
-            player(service).currentPosition, false, 0))
-    }
-
-    private fun report(service: PlaybackService, cause: java.io.IOException) {
-        val player = player(service)
-        val error = ExoPlaybackException.createForSource(cause, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
-        val field = player.javaClass.getDeclaredField("playbackInfo").apply { isAccessible = true }
-        val info = field.get(player)
-        val copy = info.javaClass.getDeclaredMethod("copyWithPlaybackError", ExoPlaybackException::class.java).apply { isAccessible = true }
-        field.set(player, copy.invoke(info, error))
-        PlaybackService::class.java.getDeclaredMethod("handlePlaybackFailure", PlaybackException::class.java)
-            .apply { isAccessible = true }.invoke(service, error)
+            service.testPlayer().currentPosition, false, 0))
     }
 
     @Test fun actualCachedParserFailureRecoversAfterTransientNetworkFailuresEvenWhenInitiallyOffline() {
@@ -125,7 +94,7 @@ class RecoveryNetworkTest {
             .setUpstreamDataSourceFactory { ByteArrayDataSource(corrupt) }.createDataSource()
         CacheWriter(writer, DataSpec.Builder().setUri("cruisetune://track/${tracks[0].id}").setKey(tracks[0].cacheKey).build(), null, null).cache()
         val owner = Robolectric.buildService(PlaybackService::class.java).create()
-        val player = player(owner.get())
+        val player = owner.get().testPlayer()
         try {
             await("Queue must restore") { player.mediaItemCount == 2 }
             player.setAudioAttributes(player.audioAttributes, false)
@@ -142,7 +111,7 @@ class RecoveryNetworkTest {
     @Test fun terminalTransientErrorSchedulesAndExecutesReloadWithoutChangingTrackOrPosition() {
         val tracks = seed(); val opens = AtomicInteger()
         ReflectionHelpers.setField(app.media, "network", factory(opens))
-        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = player(service)
+        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = service.testPlayer()
         val playbackGate = CountDownLatch(1)
         try {
             await("Queue must restore") { player.mediaItemCount == 2 }
@@ -155,7 +124,7 @@ class RecoveryNetworkTest {
             Handler(Looper.getMainLooper()).post { playbackGate.countDown() }
             injectRecovery(service, tracks[0])
             assertEquals(0, ReflectionHelpers.getField<Int>(player, "pendingOperationAcks"))
-            report(service, transportFailure())
+            service.injectSourceError(transportFailure())
             assertTrue(action(service)?.isActive == true)
             assertTrue(app.media.isBypassed(tracks[0].cacheKey))
             await("The delayed retry must actually reopen audio", diagnostic = {
@@ -169,7 +138,7 @@ class RecoveryNetworkTest {
 
     @Test fun waitingBeyondFortyFiveSecondsNeverSkipsForOfflineUnvalidatedOrValidatedNetworks() {
         val tracks = seed()
-        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = player(service)
+        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = service.testPlayer()
         try {
             await("Queue must restore") { player.mediaItemCount == 2 }
             val manager = app.getSystemService(ConnectivityManager::class.java)
@@ -202,13 +171,13 @@ class RecoveryNetworkTest {
     private fun exerciseRetryCancellation(stop: String) {
         val tracks = seed(); val opens = AtomicInteger()
         ReflectionHelpers.setField(app.media, "network", factory(opens))
-        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = player(service)
+        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = service.testPlayer()
         try {
             await("Queue must restore") { player.mediaItemCount == 2 }
             // Keep each case isolated: an explicit seek after the previous case's error now
             // legitimately prepares the selected item, and must not pollute a later case's counts.
             player.seekTo(0, 1200); player.play(); shadowOf(Looper.getMainLooper()).idle()
-            injectRecovery(service, tracks[0]); report(service, transportFailure())
+            injectRecovery(service, tracks[0]); service.injectSourceError(transportFailure())
             assertTrue(action(service)?.isActive == true)
             when (stop) {
                 "pause" -> player.pause()
@@ -226,12 +195,12 @@ class RecoveryNetworkTest {
 
     @Test fun authorizationAndUnknownErrorsDuringRecoveryDoNotSkipOrRetryAsBrokenFiles() {
         val tracks = seed()
-        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = player(service)
+        val owner = Robolectric.buildService(PlaybackService::class.java).create(); val service = owner.get(); val player = service.testPlayer()
         try {
             await("Queue must restore") { player.mediaItemCount == 2 }
             for (error in listOf(UserError("Login required", needsLogin = true), java.io.IOException("Unclassified"))) {
                 player.play(); shadowOf(Looper.getMainLooper()).idle(); injectRecovery(service, tracks[0])
-                report(service, error)
+                service.injectSourceError(error)
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(35))
                 assertEquals(0, player.currentMediaItemIndex)
                 assertNull(recovery(service))
