@@ -1,6 +1,9 @@
 package com.cruisetune.player
 
 import android.os.SystemClock
+import android.widget.TextView
+import android.view.ViewGroup
+import com.cruisetune.player.ui.MainActivity
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.fail
 
@@ -30,4 +33,10 @@ internal fun awaitOnMain(
         instrument.runOnMainSync { done = condition() }
         done
     }
+}
+
+internal fun MainActivity.selectPlayerTab(label: String) {
+    val tabs = findViewById<ViewGroup>(R.id.player_tabs)
+    (0 until tabs.childCount).map { tabs.getChildAt(it) }.filterIsInstance<TextView>()
+        .single { it.text.toString() == label }.performClick()
 }

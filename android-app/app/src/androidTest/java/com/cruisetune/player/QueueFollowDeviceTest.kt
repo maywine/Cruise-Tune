@@ -57,7 +57,7 @@ class QueueFollowDeviceTest {
             fun list()=screen.findViewById<RecyclerView>(R.id.player_list)
             fun layout()=list().layoutManager as LinearLayoutManager
             fun first()=layout().findFirstVisibleItemPosition()
-            fun tab(name:String) = main { (MainActivity::class.java.getDeclaredField(name).apply { isAccessible=true }.get(screen) as View).performClick() }
+            fun tab(name: String) = main { screen.selectPlayerTab(name) }
             fun browse(index:Int) { main { layout().scrollToPositionWithOffset(index,0) };awaitOnMain("Manual browsing must reach $index") { first()==index } }
             fun command(action:String,args:Bundle=Bundle.EMPTY) {
                 lateinit var result:com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.SessionResult>
@@ -72,19 +72,19 @@ class QueueFollowDeviceTest {
             }
             awaitOnMain("Library must contain all synthetic songs") { list().adapter?.itemCount==120 }
             // Explicit library selection overrides the startup switch to the first nonempty queue.
-            tab("libraryTab")
+            tab("曲库")
             browse(30)
             command(PlaybackService.PLAY_TRACK,Bundle().apply { putString("trackId",tracks[70].id);putString("sourceId",source.id) })
             awaitOnMain("Selected audio must load") { c.currentMediaItem?.mediaId==tracks[70].id && c.playbackState==Player.STATE_READY }
             main { c.pause();assertEquals(30,first()) }
-            tab("queueTab");currentVisible()
+            tab("队列");currentVisible()
             browse(5)
             main {
                 repeat(3) { MainActivity::class.java.getDeclaredMethod("renderList").apply { isAccessible=true }.invoke(screen) }
                 c.seekTo(1000)
             }
             SystemClock.sleep(350);main { assertEquals("Status and seek updates must not override browsing",5,first()) }
-            tab("queueTab");currentVisible()
+            tab("队列");currentVisible()
             browse(5)
             main { screen.findViewById<View>(R.id.player_next).performClick() }
             awaitOnMain("Next song must be selected") { c.currentMediaItem?.mediaId==tracks[71].id };currentVisible()
@@ -108,7 +108,7 @@ class QueueFollowDeviceTest {
             main { c.seekTo(59950);c.play() }
             awaitOnMain("Playback must naturally advance") { c.currentMediaItem?.mediaId==expectedNext };currentVisible()
             main { c.pause() }
-            tab("libraryTab")
+            tab("曲库")
             awaitOnMain("Library browsing position must survive queue following") { first()==30 }
             main { assertEquals(tracks[30].id,(list().adapter as TrackAdapter).currentList[first()].id) }
 

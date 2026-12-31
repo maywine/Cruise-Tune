@@ -149,7 +149,7 @@ class TrackTransitionDeviceTest {
 
             main {
                 screen.findViewById<TextView>(R.id.player_details_navigation)?.takeIf { it.text.toString()=="返回" }?.performClick()
-                (MainActivity::class.java.getDeclaredField("queueTab").apply { isAccessible=true }.get(screen) as View).performClick()
+                screen.selectPlayerTab("队列")
             }
             instrument.waitForIdleSync()
             main { screen.findViewById<RecyclerView>(R.id.player_list).scrollToPosition(2) }

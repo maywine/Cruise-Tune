@@ -195,6 +195,47 @@ class SourcePanelTest {
         }
     }
 
+    @Test fun existingDirectoryOnlyListsChildrenOnRequestAndBackRestoresItsOptions() {
+        val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
+        val account = "synthetic"
+        val root = MusicSource("existing", SourceKind.QUARK, "音乐", "0", account, recursive = false)
+        val lookups = mutableListOf<String>()
+        val factory: (SourceKind, String) -> MusicProvider = { _, _ ->
+            object : MusicProvider {
+                override suspend fun listChildren(parentId: String): List<RemoteEntry> {
+                    lookups.add(parentId)
+                    return listOf(RemoteEntry("child", "专辑", true, 0, ""))
+                }
+                override suspend fun resolve(fileId: String): ReadRequest = error("Unexpected playback")
+            }
+        }
+        try {
+            app.database.saveSource(root)
+            app.preferences.edit().putString("quarkAccount", account).commit()
+            ReflectionHelpers.setField(app.library, "providerFactory", factory)
+            owner.get().showQuarkFolders()
+            val picker = latest
+            val use = buttons(picker).single { it.text == "使用当前目录" }
+            await { use.isEnabled }
+            assertTrue(lookups.isEmpty())
+            buttons(picker).single { it.text == "继续浏览子目录" }.performClick()
+            await { use.isEnabled }
+            buttons(picker).single { it.text.startsWith("专辑 ") }.performClick()
+            await { use.isEnabled }
+            picker.onBackPressedDispatcher.onBackPressed()
+            await { use.isEnabled }
+            assertEquals(listOf("0", "child"), lookups)
+            assertFalse(views(picker.window!!.decorView).filterIsInstance<CalmSwitch>().single().isChecked)
+            assertTrue(buttons(picker).any { it.text == "继续浏览子目录" })
+            picker.dismiss()
+            assertEquals(listOf(root), app.database.sources())
+        } finally {
+            ReflectionHelpers.setField(app.library, "providerFactory", null)
+            app.preferences.edit().remove("quarkAccount").commit()
+            owner.pause().stop().destroy()
+        }
+    }
+
     @Test fun qrFrameUsesTheAvailableSquareAtLargeFontSizes() {
         val owner=Robolectric.buildActivity(MainActivity::class.java).create()
         try {

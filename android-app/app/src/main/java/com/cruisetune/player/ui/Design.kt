@@ -222,3 +222,7 @@ class CoverView(context: Context) : View(context) {
         canvas.restore()
     }
 }
+
+internal fun TextView.updateText(value: CharSequence) {
+    if (!android.text.TextUtils.equals(text, value)) text = value
+}

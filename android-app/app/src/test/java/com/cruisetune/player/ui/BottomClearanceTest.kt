@@ -84,7 +84,7 @@ class BottomClearanceTest {
         val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
             val a = owner.get(); measure(a, 960, 540, 24)
-            ReflectionHelpers.callInstanceMethod<Unit>(a, "showBottomClearance")
+            a.settingsPanel.showBottomClearance()
             val dialog = ShadowDialog.getLatestDialog() as AlertDialog
             val originalDialogFlags = dialog.window!!.attributes.flags
             val choices = views(dialog.window!!.decorView).filterIsInstance<TouchButton>()
@@ -99,7 +99,7 @@ class BottomClearanceTest {
             dialog.dismiss(); owner.recreate(); measure(owner.get(), 960, 540, 24)
             assertEquals(8, owner.get().findViewById<View>(R.id.player_root).paddingBottom)
             assertEquals(428, owner.get().window.attributes.height)
-            ReflectionHelpers.callInstanceMethod<Unit>(owner.get(), "showBottomClearance")
+            owner.get().settingsPanel.showBottomClearance()
             val again = ShadowDialog.getLatestDialog() as AlertDialog
             views(again.window!!.decorView).filterIsInstance<TouchButton>().single { it.text == "自动" }.performClick()
             measure(owner.get(), 960, 540, 24)
@@ -186,7 +186,7 @@ class BottomClearanceTest {
         try {
             val a=owner.get()
             measure(a,640,360,24)
-            ReflectionHelpers.callInstanceMethod<Unit>(a,"showBottomClearance")
+            a.settingsPanel.showBottomClearance()
             val choices=ShadowDialog.getLatestDialog() as AlertDialog
             val buttons=views(choices.window!!.decorView).filterIsInstance<TouchButton>()
             assertTrue(buttons.single { it.text=="自动" }.isEnabled)
@@ -194,7 +194,7 @@ class BottomClearanceTest {
             choices.dismiss()
             BottomClearance.select(a,136)
             measure(a,640,360,24)
-            ReflectionHelpers.callInstanceMethod<Unit>(a,"showSettings",ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType!!,0))
+            a.settingsPanel.show()
             val settings=ShadowDialog.getLatestDialog() as AlertDialog
             val window=settings.window!!
             assertEquals(200,window.attributes.height)
@@ -221,7 +221,7 @@ class BottomClearanceTest {
         val owner=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
             val a=owner.get();measure(a,960,540,24)
-            ReflectionHelpers.callInstanceMethod<Unit>(a,"showSettings",ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType!!,0))
+            a.settingsPanel.show()
             val dialog=ShadowDialog.getLatestDialog() as AlertDialog
             val decor=dialog.window!!.decorView
             assertEquals(380, dialog.window!!.attributes.height)
@@ -245,7 +245,7 @@ class BottomClearanceTest {
         val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
             val a = owner.get(); measure(a, 960, 540, 24)
-            ReflectionHelpers.callInstanceMethod<Unit>(a, "showBottomClearance")
+            a.settingsPanel.showBottomClearance()
             val dialog = ShadowDialog.getLatestDialog() as AlertDialog
             val backdrop = dialog.findViewById<ViewGroup>(android.R.id.content)!!.getChildAt(0)
             dialog.setCanceledOnTouchOutside(false)

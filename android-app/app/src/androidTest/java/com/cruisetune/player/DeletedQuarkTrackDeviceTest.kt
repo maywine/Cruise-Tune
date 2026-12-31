@@ -112,7 +112,7 @@ class DeletedQuarkTrackDeviceTest {
             main {
                 assertEquals(tracks.map { it.id }, (0 until c.mediaItemCount).map { c.getMediaItemAt(it).mediaId })
                 assertEquals(Player.REPEAT_MODE_ALL, c.repeatMode)
-                (MainActivity::class.java.getDeclaredField("queueTab").apply { isAccessible = true }.get(screen) as View).performClick()
+                screen.selectPlayerTab("队列")
             }
             awaitOnMain("Queue row should show the missing marker") {
                 val list = screen.findViewById<RecyclerView>(R.id.player_list)

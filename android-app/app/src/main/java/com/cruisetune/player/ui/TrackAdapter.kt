@@ -14,12 +14,20 @@ import androidx.recyclerview.widget.RecyclerView
 import com.cruisetune.player.core.Track
 import com.cruisetune.player.ui.Design.dp
 
+enum class TrackPlayback(val label: String, val icon: Int) {
+    PLAYING("正在播放", R.drawable.ic_track_playing),
+    BUFFERING("正在缓冲", R.drawable.ic_track_buffering),
+    ENDED("播放结束", R.drawable.ic_track_ended),
+    FAILED("播放失败", R.drawable.ic_track_failed),
+    PAUSED("已暂停", R.drawable.ic_track_paused)
+}
+
 class TrackAdapter(private val compact: Boolean = false, private val select: (Track) -> Unit) : ListAdapter<Track, TrackAdapter.Holder>(object : DiffUtil.ItemCallback<Track>() {
     override fun areItemsTheSame(a: Track, b: Track) = a.id == b.id
     override fun areContentsTheSame(a: Track, b: Track) = a == b
 }) {
     var currentId: String? = null; private set
-    private var playbackLabel = "已暂停"
+    private var playback = TrackPlayback.PAUSED
     private var missingIds = emptySet<String>()
     fun updateMissing(ids: Set<String>) {
         if (ids == missingIds) return
@@ -27,10 +35,10 @@ class TrackAdapter(private val compact: Boolean = false, private val select: (Tr
         missingIds = ids.toSet()
         changed.forEach { id -> currentList.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.let(::notifyItemChanged) }
     }
-    fun updatePlayback(id: String?, state: String) {
-        if (id == currentId && state == playbackLabel) return
+    fun updatePlayback(id: String?, state: TrackPlayback) {
+        if (id == currentId && state == playback) return
         val affected = listOf(currentId, id).distinct().mapNotNull { key -> currentList.indexOfFirst { it.id == key }.takeIf { it >= 0 } }
-        currentId = id; playbackLabel = state
+        currentId = id; playback = state
         affected.forEach { notifyItemChanged(it) }
     }
     class Holder(val row: LinearLayout, val stripe: View, val icon: ImageView, val number: TextView, val title: TextView, val subtitle: TextView) : RecyclerView.ViewHolder(row)
@@ -63,20 +71,14 @@ class TrackAdapter(private val compact: Boolean = false, private val select: (Tr
         val track = getItem(position); val selected = track.id == currentId
         val missing = track.id in missingIds
         holder.title.text = if (missing) "云端失效 · ${track.title}" else track.title
-        val highlight = if (missing || playbackLabel == "播放失败") Design.danger else Design.accent
+        val highlight = if (missing || playback == TrackPlayback.FAILED) Design.danger else Design.accent
         holder.title.setTextColor(if (selected) highlight else Design.text)
         holder.stripe.visibility = if (selected) View.VISIBLE else View.INVISIBLE
         holder.stripe.background = Design.surface(highlight, holder.row.context.dp(2).toFloat())
         holder.icon.visibility = if (selected && !missing) View.VISIBLE else View.GONE
         holder.number.visibility = if (selected && !missing) View.GONE else View.VISIBLE
         if (selected) {
-            holder.icon.setImageResource(when (playbackLabel) {
-                "正在播放" -> R.drawable.ic_track_playing
-                "正在缓冲" -> R.drawable.ic_track_buffering
-                "播放结束" -> R.drawable.ic_track_ended
-                "播放失败" -> R.drawable.ic_track_failed
-                else -> R.drawable.ic_track_paused
-            })
+            holder.icon.setImageResource(playback.icon)
             holder.icon.setColorFilter(highlight)
         }
         holder.number.text = if (missing) "!" else (position + 1).toString().padStart(2, '0')
@@ -86,7 +88,7 @@ class TrackAdapter(private val compact: Boolean = false, private val select: (Tr
         holder.row.background = Design.surface(if (selected) Design.selectedSurface else Design.panel, holder.row.context.dp(16).toFloat())
         val attrs = holder.row.context.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
         holder.row.foreground = attrs.getDrawable(0); attrs.recycle()
-        holder.row.contentDescription = "${track.title}，${holder.subtitle.text}${if (missing) "，云端文件已失效" else ""}${if (selected) "，当前歌曲，$playbackLabel" else ""}"
+        holder.row.contentDescription = "${track.title}，${holder.subtitle.text}${if (missing) "，云端文件已失效" else ""}${if (selected) "，当前歌曲，${playback.label}" else ""}"
         holder.row.isSelected = selected
         holder.row.setOnClickListener { select(track) }
     }

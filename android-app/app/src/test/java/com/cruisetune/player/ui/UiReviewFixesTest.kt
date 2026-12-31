@@ -111,7 +111,7 @@ class UiReviewFixesTest {
         app.preferences.edit().remove("quarkAccount").putString("quarkDirectAccount","test-token-account").commit()
         val activity=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
-            ReflectionHelpers.callInstanceMethod<Unit>(activity.get(),"showAddSource")
+            activity.get().showAddSource()
             val dialog=ShadowDialog.getLatestDialog()
             views(dialog.window!!.decorView).filterIsInstance<TextView>().single { it.text.toString()=="连接夸克网盘" }.performClick()
             assertEquals(QuarkLoginActivity::class.java.name,shadowOf(activity.get()).nextStartedActivityForResult.intent.component!!.className)
@@ -123,7 +123,7 @@ class UiReviewFixesTest {
         app.preferences.edit().remove("quarkAccount").remove("quarkDirectAccount").commit()
         val activity=Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
-            ReflectionHelpers.callInstanceMethod<Unit>(activity.get(),"showAccountManagement")
+            activity.get().showAccountManagement()
             val dialog=ShadowDialog.getLatestDialog()
             val labels=views(dialog.window!!.decorView).filterIsInstance<TextView>()
             assertTrue(labels.any { it.text.toString()=="扫码登录夸克" })
@@ -148,7 +148,7 @@ class UiReviewFixesTest {
         val app = RuntimeEnvironment.getApplication() as CruiseApplication
         val owner = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
-            ReflectionHelpers.callInstanceMethod<Unit>(owner.get(), "showSteeringSettings")
+            owner.get().showSteeringSettings()
             val dialog = ShadowDialog.getLatestDialog()
             val buttons = views(dialog.window!!.decorView).filterIsInstance<TouchButton>().toList()
             val cells=buttons.filter { it.contentDescription?.contains("，")==true }
@@ -386,16 +386,17 @@ class UiReviewFixesTest {
         val track=Track("song","source","file","Song",relativePath="song.flac")
         adapter.submitList(listOf(track));shadowOf(Looper.getMainLooper()).idle()
         val holder=adapter.onCreateViewHolder(android.widget.FrameLayout(context),0)
-        for(label in listOf("已暂停","正在缓冲","正在播放")) {
-            adapter.updatePlayback("song",label);adapter.onBindViewHolder(holder,0)
+        for (state in TrackPlayback.entries) {
+            val label = state.label
+            adapter.updatePlayback("song",state);adapter.onBindViewHolder(holder,0)
             assertTrue(holder.row.contentDescription.toString().contains(label))
             if(label!="正在播放")assertFalse(holder.row.contentDescription.toString().contains("正在播放"))
             assertTrue(holder.row.isSelected)
-            assertEquals(Design.accent,holder.title.currentTextColor)
+            assertEquals(if (state == TrackPlayback.FAILED) Design.danger else Design.accent, holder.title.currentTextColor)
             assertEquals(View.VISIBLE,holder.stripe.visibility)
             assertEquals(View.VISIBLE,holder.icon.visibility)
             assertNotNull(holder.icon.drawable)
-            adapter.updatePlayback(null,label)
+            adapter.updatePlayback(null,state)
             adapter.onBindViewHolder(holder,0)
             assertEquals(View.GONE,holder.icon.visibility)
             assertEquals(View.VISIBLE,holder.number.visibility)
